@@ -1,5 +1,7 @@
 "use strict";
 
+const i18n = require("./i18n");
+
 // Window-right height is the window content height; the sidebar chrome above the list
 // (header, actions, tabs gap, padding) takes the rest. Tuned for the Tabs side layout.
 const LIST_HEIGHT_OFFSET = 237;
@@ -9,12 +11,12 @@ const SESSIONS_PER_PAGE = 6;
 function serverName(server, key) {
     if (server && server.name) return server.name;
     if (server && server.label) return server.label;
-    if (!key || key === "local") return "local";
+    if (!key || key === "local") return i18n.t("server.local");
     return String(key).replace(/^https?:\/\//, "");
 }
 
 function sessionTitle(session) {
-    return session.title && session.title.length > 0 ? session.title : "Untitled session";
+    return session.title && session.title.length > 0 ? session.title : i18n.t("session.untitled");
 }
 
 function lastActivity(session) {
@@ -22,7 +24,7 @@ function lastActivity(session) {
 }
 
 function countLabel(count) {
-    return `${count} ${count === 1 ? "session" : "sessions"}`;
+    return i18n.t("session.count", { count });
 }
 
 function formatRelativeAge(timestamp, nowMs) {
@@ -30,13 +32,13 @@ function formatRelativeAge(timestamp, nowMs) {
         return "";
     }
     const diffMs = Math.max(0, nowMs - timestamp);
-    if (diffMs < 60000) return "now";
-    if (diffMs < 3600000) return `${Math.floor(diffMs / 60000)}m`;
-    if (diffMs < 86400000) return `${Math.floor(diffMs / 3600000)}h`;
-    if (diffMs < 7 * 86400000) return `${Math.floor(diffMs / 86400000)}d`;
-    if (diffMs < 30 * 86400000) return `${Math.floor(diffMs / (7 * 86400000))}w`;
-    if (diffMs < 365 * 86400000) return `${Math.floor(diffMs / (30 * 86400000))}mo`;
-    return `${Math.floor(diffMs / (365 * 86400000))}y`;
+    if (diffMs < 60000) return i18n.t("time.now");
+    if (diffMs < 3600000) return i18n.t("time.minutesShort", { value: Math.floor(diffMs / 60000) });
+    if (diffMs < 86400000) return i18n.t("time.hoursShort", { value: Math.floor(diffMs / 3600000) });
+    if (diffMs < 7 * 86400000) return i18n.t("time.daysShort", { value: Math.floor(diffMs / 86400000) });
+    if (diffMs < 30 * 86400000) return i18n.t("time.weeksShort", { value: Math.floor(diffMs / (7 * 86400000)) });
+    if (diffMs < 365 * 86400000) return i18n.t("time.monthsShort", { value: Math.floor(diffMs / (30 * 86400000)) });
+    return i18n.t("time.yearsShort", { value: Math.floor(diffMs / (365 * 86400000)) });
 }
 
 function worktreeName(directory) {
@@ -83,7 +85,7 @@ function sessionStatusInfo(session) {
             kind: "busy",
             running: true,
             fill: null,
-            text: "running",
+            text: i18n.t("session.status.running"),
         };
     }
     if (status === "waiting-permission") {
@@ -91,7 +93,7 @@ function sessionStatusInfo(session) {
             kind: status,
             running: false,
             fill: "status-warning",
-            text: "waiting for permission",
+            text: i18n.t("session.status.waitingPermission"),
         };
     }
     if (status === "waiting-question") {
@@ -99,7 +101,7 @@ function sessionStatusInfo(session) {
             kind: status,
             running: false,
             fill: "status-info",
-            text: "waiting for question",
+            text: i18n.t("session.status.waitingQuestion"),
         };
     }
     if (status === "error") {
@@ -107,7 +109,7 @@ function sessionStatusInfo(session) {
             kind: status,
             running: false,
             fill: "status-danger",
-            text: "error",
+            text: i18n.t("session.status.error"),
         };
     }
     return {
@@ -127,7 +129,7 @@ function projectGroupInfo(serverKey, session, projectNames) {
         const directory = (session && session.directory) || "";
         return {
             key: `dir:${serverKey}:${directory}`,
-            label: worktreeName(directory) || "No project",
+            label: worktreeName(directory) || i18n.t("common.noProject"),
             resolved: false,
             projectId: null,
         };

@@ -23,6 +23,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Unread state follows each server's idle/viewed timestamps, updates optimistically from session events, and paginates history with cursor cycle protection. Manual unread marks are desktop-local and not exposed to plugins.
 - Memoized rendering and per-row virtual-list versions keep unchanged frames cheap.
 - Retries failed branch, project, and unread loads when servers become ready or reconnect. Branch, project, and unread caches carry across plugin hot reloads.
+- Localizes the interface through OpenCode's language setting, with English and Russian catalogs and automatic English fallback for unsupported languages or missing keys.
 
 ## Installation
 
@@ -87,6 +88,16 @@ The defaults work with the default navigation layout. Both options can be set in
 - `listHeight`: explicit height of the grouped session list in points. Overrides `offset`.
 - `offset`: chrome height subtracted from the measured window height when `listHeight` is not set. Defaults to `237`; `0` is valid. Empty, negative, non-finite, and non-numeric values are ignored.
 
+## Localization
+
+The plugin uses OpenCode's `I18n` service, so it follows the app's interface language automatically. `locales/en.json` is the source and fallback catalog; `locales/ru.json` provides the Russian translation. A language OpenCode supports can be added by dropping a `locales/<id>.json` file with the same keys; no code change is needed. Missing keys fall back to English, and missing catalogs fall back to English as well.
+
+Plural forms use the host's `key.<category>` convention (`one`, `few`, `many`, `other`) with a `count` argument. The bundled `i18n.js` also keeps the English and Russian source catalogs for tests and as an English fallback when the `I18n` service is unavailable. After editing those source catalogs, regenerate the JSON files:
+
+```sh
+node scripts/sync-locales.js
+```
+
 ## Development
 
 The plugin is plain CommonJS JavaScript using the Psychoscript plugin API. It has no dependencies.
@@ -105,6 +116,9 @@ init.js            Window half: layout probe, slots, commands, and UI rendering
 model.js           Pure formatting, option parsing, grouping, sorting, reordering, and row model
 state.js           Store normalization and immutable state updates
 loaders.js         Branch queue, project resolver, unread tracker, lifecycle and hot-state wiring
+i18n.js            Source catalogs, locale fallback, and host I18n integration
+locales/           Host-readable English and Russian message catalogs
+scripts/           Locale catalog generator
 icons/             Plugin SVG icons (branch, chevrons, folder, vertical menu, pin, plus, server, sessions header, trash, worktree)
-test/              Node test suite (pure model unit tests and mocked plugin integration tests)
+test/              Node test suite (pure model unit tests, i18n checks, and mocked plugin integration tests)
 ```

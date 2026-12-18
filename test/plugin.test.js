@@ -9,6 +9,32 @@ const Module = require("node:module");
 const PLUGIN_PATH = path.join(__dirname, "..", "init.js");
 const ICONS_PATH = path.join(__dirname, "..", "icons");
 const MANIFEST_PATH = path.join(__dirname, "..", "plugin.toml");
+const LOCALES_PATH = path.join(__dirname, "..", "locales");
+const EN_CATALOG = JSON.parse(fs.readFileSync(path.join(LOCALES_PATH, "en.json"), "utf8"));
+const RU_CATALOG = JSON.parse(fs.readFileSync(path.join(LOCALES_PATH, "ru.json"), "utf8"));
+
+function hasKey(table, key) {
+    return Object.prototype.hasOwnProperty.call(table, key);
+}
+
+function pluralCategory(locale, count) {
+    if (locale === "ru") {
+        const mod10 = count % 10;
+        const mod100 = count % 100;
+        if (mod10 === 1 && mod100 !== 11) return "one";
+        if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "few";
+        return "many";
+    }
+    return count === 1 ? "one" : "other";
+}
+
+function interpolate(template, args) {
+    if (!args) return template;
+    return String(template).replace(/\{\{(\w+)\}\}/g, (match, name) => {
+        if (args[name] === undefined || args[name] === null) return "";
+        return String(args[name]);
+    });
+}
 
 function clone(value) {
     return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -166,6 +192,29 @@ function makeSession(overrides) {
 }
 
 function loadPlugin(config = {}) {
+    let currentLocale = config.locale || "en";
+    const localeChanged = createSignal();
+    const translate = (key, args) => {
+        const table = currentLocale === "ru" ? RU_CATALOG : EN_CATALOG;
+        let resolved = key;
+        if (args && typeof args.count === "number") {
+            const category = pluralCategory(currentLocale, args.count);
+            if (hasKey(table, `${key}.${category}`)) resolved = `${key}.${category}`;
+            else if (hasKey(table, `${key}.other`)) resolved = `${key}.other`;
+        }
+        if (hasKey(table, resolved)) return interpolate(table[resolved], args);
+        if (hasKey(EN_CATALOG, resolved)) return interpolate(EN_CATALOG[resolved], args);
+        return key;
+    };
+    const I18n = {
+        T(key, args) {
+            return translate(key, args);
+        },
+        Locale() {
+            return { id: currentLocale };
+        },
+        Changed: localeChanged,
+    };
     const env = {
         slots: {},
         events: [],
@@ -332,6 +381,7 @@ function loadPlugin(config = {}) {
         Server,
         Menu,
         System,
+        I18n,
     };
     if (!config.noDialog) services.Dialog = Dialog;
     if (!config.noToast) services.Toast = Toast;
@@ -403,6 +453,10 @@ function loadPlugin(config = {}) {
     env.disposingSignal = disposing;
     env.fireServersChanged = () => serversChanged.Fire();
     env.fireServerConnected = (up = true) => serverConnected.Fire(up);
+    env.setLocale = (id) => {
+        currentLocale = id;
+        localeChanged.Fire({ id });
+    };
     env.dispose = (reason = "reload") => disposing.Fire(reason);
     env.runCommand = (id) => {
         const command = env.commands[id];
@@ -3680,5 +3734,31 @@ test("hovering a session row in server-grouped mode lazily resolves its canonica
     );
     assert.equal(unhoveredTip.props.open, false);
     assert.equal(projectCalls(), 1);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("renders in the OpenCode language and falls back to English", async () => {
+    const sessions = [
+        makeSession({ id: "a", serverId: "studio", title: "A", updated: 20 }),
+        makeSession({ id: "b", serverId: "studio", title: "B", updated: 10 }),
+    ];
+    const env = loadPlugin({ sessions, locale: "ru" });
+    await env.renderLayoutProbe();
+    await flush(20);
+    const groupLabel = () =>
+        findFirst(rowsOf(tree)[0], (node) => node.props && node.props.role === "group").props.label;
+    let tree = env.renderSidebar();
+    assert.ok(findFirst(tree, (node) => node.type === "text" && node.props.content === "Сессии"));
+    assert.match(groupLabel(), /2 сессии/);
+
+    env.setLocale("en");
+    tree = env.renderSidebar();
+    assert.ok(findFirst(tree, (node) => node.type === "text" && node.props.content === "Sessions"));
+    assert.match(groupLabel(), /2 sessions/);
+
+    env.setLocale("de");
+    tree = env.renderSidebar();
+    assert.ok(findFirst(tree, (node) => node.type === "text" && node.props.content === "Sessions"));
+    assert.match(groupLabel(), /2 sessions/);
     assert.deepEqual(env.taskErrors, []);
 });
