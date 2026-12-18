@@ -302,6 +302,7 @@ function buildRowModel(input) {
     const branchFor = typeof input.branchFor === "function" ? input.branchFor : () => "";
 
     const byProject = uiState.groupByProject === true;
+    const showServerNames = uiState.showServerNames !== false;
     const names = {};
     for (let i = 0; i < servers.length; i++) {
         const server = servers[i];
@@ -449,10 +450,12 @@ function buildRowModel(input) {
     }
 
     for (let i = 0; i < pinnedSessions.length; i++) {
-        rows.push(sessionEntry(pinnedSessions[i].session, true, pinnedSessions[i].unread, true));
+        rows.push(
+            sessionEntry(pinnedSessions[i].session, showServerNames, pinnedSessions[i].unread, true)
+        );
     }
     for (let i = 0; i < unreadSessions.length; i++) {
-        rows.push(sessionEntry(unreadSessions[i], true, true, false));
+        rows.push(sessionEntry(unreadSessions[i], showServerNames, true, false));
     }
     if ((pinnedSessions.length > 0 || unreadSessions.length > 0) && sortedOrder.length > 0) {
         rows.push({
@@ -499,7 +502,9 @@ function buildRowModel(input) {
         if (!collapsed) {
             const visibleCount = Math.min(group.sessions.length, limit);
             for (let j = 0; j < visibleCount; j++) {
-                rows.push(sessionEntry(group.sessions[j], byProject, false, false));
+                rows.push(
+                    sessionEntry(group.sessions[j], showServerNames && byProject, false, false)
+                );
             }
             if (group.sessions.length > visibleCount) {
                 const remaining = group.sessions.length - visibleCount;

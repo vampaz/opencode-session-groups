@@ -18,7 +18,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Shows a spinner in the right-side action slot for busy sessions and accessible semantic indicators for `waiting-permission`, `waiting-question`, and `error` statuses.
 - Deletes sessions from a hover trash button (replacing the running spinner while hovered) or the session context menu after confirmation, hides them optimistically, and reports failures with a toast.
 - Highlights the active session and opens/focuses sessions on their own server.
-- Shows a server badge on ungrouped inbox rows and project-grouped rows; server-grouped rows omit it.
+- Shows a server badge on ungrouped inbox rows and project-grouped rows; server-grouped rows omit it. The badge can be turned off in Settings.
 - Hides subagent sessions and the built-in sidebar session list while the grouped view is active.
 - Unread state follows each server's idle/viewed timestamps, updates optimistically from session events, and paginates history with cursor cycle protection. Manual unread marks are desktop-local and not exposed to plugins.
 - Memoized rendering and per-row virtual-list versions keep unchanged frames cheap.
@@ -65,6 +65,12 @@ Registered in the OpenCode command palette:
 - `Session groups: Toggle latest first`
 - `Session groups: Collapse all groups`
 - `Session groups: Expand all groups`
+
+## Settings
+
+Open **Settings → Plugins → Sessions by server** to configure the plugin:
+
+- **Show server names**: show or hide the server badge in session rows. Defaults to on.
 
 ## Options
 

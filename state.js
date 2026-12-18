@@ -15,6 +15,7 @@ function defaultState() {
         projectOrder: [],
         groupByProject: false,
         latestFirst: true,
+        showServerNames: true,
     };
 }
 
@@ -38,6 +39,7 @@ function normalizeState(value) {
         projectOrder: Array.isArray(source.projectOrder) ? source.projectOrder.slice() : [],
         groupByProject: source.groupByProject === true,
         latestFirst: source.latestFirst !== false,
+        showServerNames: source.showServerNames !== false,
     };
 }
 
@@ -89,6 +91,12 @@ function toggleGroupByProject(store) {
 function toggleLatestFirst(store) {
     return updateState(store, (value) =>
         Object.assign({}, value, { latestFirst: !value.latestFirst })
+    );
+}
+
+function setShowServerNames(store, show) {
+    return updateState(store, (value) =>
+        Object.assign({}, value, { showServerNames: show !== false })
     );
 }
 
@@ -197,6 +205,7 @@ module.exports = {
     unpinSession,
     toggleGroupByProject,
     toggleLatestFirst,
+    setShowServerNames,
     toggleGroup,
     collapseAllGroups,
     expandAllGroups,

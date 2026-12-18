@@ -64,6 +64,7 @@ function createUi() {
         icon: (name, props) => makeNode("icon", Object.assign({}, props, { name })),
         iconButton: (props) => makeNode("icon-button", props),
         loader: (props) => makeNode("loader", props),
+        switch: (props) => makeNode("switch", props),
         dragItem: (props, children) => makeNode("drag-item", props, children),
         dropZone: (props, children) => makeNode("drop-zone", props, children),
         virtualList: (props) => makeNode("virtual-list", props),
@@ -172,6 +173,7 @@ function loadPlugin(config = {}) {
         opened: [],
         copied: [],
         commands: {},
+        settings: {},
         menuCalls: [],
         menuPicks: config.menuPicks || [],
         dialogCalls: [],
@@ -365,6 +367,15 @@ function loadPlugin(config = {}) {
                 Refresh() {},
             };
         },
+        AddSetting(spec) {
+            env.settings[spec.id] = spec;
+            return {
+                Withdraw() {
+                    delete env.settings[spec.id];
+                },
+                Refresh() {},
+            };
+        },
     };
 
     const originalLoad = Module._load;
@@ -419,6 +430,11 @@ function loadPlugin(config = {}) {
         assert.ok(slot, "window.right layout probe should be registered");
         slot.render(createView(env), { height });
         await flush(4);
+    };
+    env.renderSetting = (id) => {
+        const setting = env.settings[id];
+        assert.ok(setting, `setting ${id} should be registered`);
+        return setting.render(createView(env));
     };
     return env;
 }
@@ -3680,5 +3696,41 @@ test("hovering a session row in server-grouped mode lazily resolves its canonica
     );
     assert.equal(unhoveredTip.props.open, false);
     assert.equal(projectCalls(), 1);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("server name badges can be toggled from settings", async () => {
+    const sessions = [
+        makeSession({ id: "cloud-one", serverId: "cloud", directory: "/repo/app", title: "Cloud one", projectId: "p-app" }),
+        makeSession({ id: "studio-one", serverId: "studio", directory: "/repo/app", title: "Studio one", projectId: "p-app" }),
+    ];
+    const env = loadPlugin({
+        sessions,
+        initialState: { groupByProject: true, latestFirst: true },
+    });
+    await env.renderLayoutProbe();
+    await flush();
+    let tree = env.renderSidebar();
+    let rows = sessionRows(tree);
+    assert.ok(rows.length > 0);
+    assert.ok(rows.every((row) => serverBadge(row)), "project rows show server badges by default");
+
+    const setting = env.renderSetting("show-server-names");
+    assert.equal(setting.type, "switch");
+    assert.equal(setting.props.checked, true);
+    setting.props.onChange({ checked: false });
+    assert.equal(env.storeValue.showServerNames, false);
+
+    tree = env.renderSidebar();
+    rows = sessionRows(tree);
+    assert.ok(rows.length > 0);
+    assert.ok(rows.every((row) => !serverBadge(row)), "server badges are hidden when disabled");
+
+    const updated = env.renderSetting("show-server-names");
+    assert.equal(updated.props.checked, false);
+    updated.props.onChange({ checked: true });
+    assert.equal(env.storeValue.showServerNames, true);
+    tree = env.renderSidebar();
+    assert.ok(sessionRows(tree).every((row) => serverBadge(row)));
     assert.deepEqual(env.taskErrors, []);
 });

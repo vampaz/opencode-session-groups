@@ -162,6 +162,26 @@ module.exports = plugin.defineWindow((ctx) => {
         return JSON.stringify(stateValue());
     }
 
+    if (typeof ctx.AddSetting === "function") {
+        ctx.AddSetting({
+            id: "show-server-names",
+            title: "Show server names",
+            description: "Show the server badge in session rows.",
+            keywords: "server badge row visibility",
+            render: (view) => {
+                const current = stateValue();
+                return ui.switch({
+                    key: "session-groups-show-server-names",
+                    label: "Show server names",
+                    checked: current.showServerNames,
+                    onChange: view.Handler((event) => {
+                        stateModule.setShowServerNames(state, Boolean(event && event.checked));
+                    }),
+                });
+            },
+        });
+    }
+
     const deletedSessions = {};
     const deletingSessions = {};
     const deleteGuards = {};
