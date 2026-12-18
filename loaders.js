@@ -10,6 +10,7 @@ function createLoaders(options) {
     const ctx = options.ctx;
     const Server = options.Server;
     const Servers = options.Servers;
+    const Sessions = options.Sessions;
     const runtime = options.runtime;
     const taskApi = options.task || (typeof task !== "undefined" ? task : null);
     const branchesChanged = options.branchesChanged;
@@ -312,6 +313,7 @@ function createLoaders(options) {
     const unreadRevision = {};
     const unreadRefresh = {};
     const unreadFailed = {};
+    let lastRouted = null;
 
     function bumpUnreadRevision(serverKey) {
         unreadRevision[serverKey] = (unreadRevision[serverKey] || 0) + 1;
@@ -391,6 +393,7 @@ function createLoaders(options) {
             try {
                 if (!isStopped()) {
                     if (ok && (unreadRevision[normalizedServer] || 0) === revisionAtStart) {
+                        clearRoutedUnread(found, normalizedServer);
                         unreadByServer[normalizedServer] = found;
                         unreadLoaded[normalizedServer] = true;
                         unreadFailed[normalizedServer] = false;
@@ -456,6 +459,21 @@ function createLoaders(options) {
         return wasUnread;
     }
 
+    function isRoutedSession(serverKey, sessionId) {
+        if (!Sessions || typeof Sessions.Routed !== "function") return false;
+        const routed = Sessions.Routed();
+        if (!routed || !routed.id) return false;
+        return normalizeServerKey(routed.serverId) === serverKey && routed.id === sessionId;
+    }
+
+    function clearRoutedUnread(found, serverKey) {
+        if (!Sessions || typeof Sessions.Routed !== "function") return;
+        const routed = Sessions.Routed();
+        if (!routed || !routed.id) return;
+        if (normalizeServerKey(routed.serverId) !== serverKey) return;
+        if (found[routed.id] === true) found[routed.id] = false;
+    }
+
     function onSessionEvent(type, event) {
         if (!event || !event.data) return;
         const serverKey = normalizeServerKey(event.serverId);
@@ -469,7 +487,14 @@ function createLoaders(options) {
                 map[id] = false;
                 if (wasUnread) changed = true;
             } else if (type === "session.idle") {
-                if (map[id] !== true) {
+                // A session that finishes while it is the routed session is being read now.
+                // Do not turn it into an unread inbox item when the user navigates away.
+                if (isRoutedSession(serverKey, id)) {
+                    if (map[id] === true) {
+                        map[id] = false;
+                        changed = true;
+                    }
+                } else if (map[id] !== true) {
                     map[id] = true;
                     changed = true;
                 }
@@ -650,6 +675,44 @@ function createLoaders(options) {
         }
         if (Server && Server.Connected && typeof Server.Connected.Connect === "function") {
             Server.Connected.Connect((up) => handleServerConnected(up));
+        }
+        if (Sessions && typeof Sessions.Routed === "function") {
+            const routed = Sessions.Routed();
+            if (routed && routed.id) {
+                lastRouted = {
+                    serverKey: normalizeServerKey(routed.serverId),
+                    id: routed.id,
+                };
+            }
+        }
+        if (Sessions && Sessions.RoutedChanged && typeof Sessions.RoutedChanged.Connect === "function") {
+            Sessions.RoutedChanged.Connect((session) => {
+                const previous = lastRouted;
+                lastRouted =
+                    session && session.id
+                        ? {
+                              serverKey: normalizeServerKey(session.serverId),
+                              id: session.id,
+                          }
+                        : null;
+                let changed = false;
+                if (previous) {
+                    const previousMap = unreadByServer[previous.serverKey];
+                    if (previousMap && previousMap[previous.id] === true) {
+                        previousMap[previous.id] = false;
+                        changed = true;
+                    }
+                }
+                if (session && session.id) {
+                    const serverKey = normalizeServerKey(session.serverId);
+                    const map = unreadByServer[serverKey];
+                    if (map && map[session.id] === true) {
+                        map[session.id] = false;
+                        changed = true;
+                    }
+                }
+                if (changed) unreadChanged.Fire();
+            });
         }
     }
 

@@ -215,6 +215,7 @@ function loadPlugin(config = {}) {
         },
     };
 
+    const routedChanged = createSignal();
     const Sessions = {
         List(options) {
             env.requests.push({ path: "Sessions.List", options });
@@ -223,6 +224,7 @@ function loadPlugin(config = {}) {
         Routed() {
             return config.routed || null;
         },
+        RoutedChanged: routedChanged,
     };
 
     const serversChanged = createSignal();
@@ -403,6 +405,10 @@ function loadPlugin(config = {}) {
     env.disposingSignal = disposing;
     env.fireServersChanged = () => serversChanged.Fire();
     env.fireServerConnected = (up = true) => serverConnected.Fire(up);
+    env.setRouted = (session) => {
+        config.routed = session || null;
+        routedChanged.Fire(session || undefined);
+    };
     env.dispose = (reason = "reload") => disposing.Fire(reason);
     env.runCommand = (id) => {
         const command = env.commands[id];
@@ -3680,5 +3686,67 @@ test("hovering a session row in server-grouped mode lazily resolves its canonica
     );
     assert.equal(unhoveredTip.props.open, false);
     assert.equal(projectCalls(), 1);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("a session that finishes while routed stays in its group instead of jumping to the top", async () => {
+    const sessions = [
+        makeSession({ id: "a", serverId: "studio", directory: "/repo/app", title: "A", updated: 20 }),
+        makeSession({ id: "b", serverId: "studio", directory: "/repo/app", title: "B", updated: 10 }),
+    ];
+    const env = loadPlugin({
+        sessions,
+        routed: { id: "a", serverId: "studio" },
+        unreadSessions: { studio: [] },
+    });
+    await env.renderLayoutProbe();
+    env.renderSidebar();
+    await flush(20);
+
+    const idle = env.events.find((event) => event.prefix === "session.idle");
+    assert.ok(idle);
+    idle.callback({ serverId: "studio", data: { sessionID: "a" } });
+    await flush(20);
+
+    env.setRouted({ id: "b", serverId: "studio" });
+    await flush(20);
+    let tree = env.renderSidebar();
+    let labels = rowLabels(tree);
+    assert.equal(labels[0], "studio, 2 sessions");
+    assert.ok(labels.indexOf("A — app · master — studio") > 0);
+
+    // A session that finishes while the user is elsewhere still becomes an unread inbox item.
+    const idleAgain = env.events.find((event) => event.prefix === "session.idle");
+    idleAgain.callback({ serverId: "studio", data: { sessionID: "a" } });
+    await flush(20);
+    tree = env.renderSidebar();
+    labels = rowLabels(tree);
+    assert.equal(labels[0], "A — app · master — studio");
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("opening a session clears its unread flag so it does not jump above the top group", async () => {
+    const sessions = [
+        makeSession({ id: "a", serverId: "studio", directory: "/repo/app", title: "A", updated: 20 }),
+        makeSession({ id: "b", serverId: "studio", directory: "/repo/app", title: "B", updated: 10 }),
+    ];
+    const env = loadPlugin({
+        sessions,
+        unreadSessions: { studio: [{ id: "a", time: { idle: 50, viewed: 10 } }] },
+    });
+    await env.renderLayoutProbe();
+    env.renderSidebar();
+    await flush(20);
+    let tree = env.renderSidebar();
+    assert.equal(rowLabels(tree)[0], "A — app · master — studio");
+
+    env.setRouted({ id: "a", serverId: "studio" });
+    await flush(20);
+    env.setRouted({ id: "b", serverId: "studio" });
+    await flush(20);
+    tree = env.renderSidebar();
+    const labels = rowLabels(tree);
+    assert.equal(labels[0], "studio, 2 sessions");
+    assert.ok(labels.indexOf("A — app · master — studio") > 0);
     assert.deepEqual(env.taskErrors, []);
 });

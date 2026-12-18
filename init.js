@@ -124,6 +124,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ctx,
         Server,
         Servers,
+        Sessions,
         task: taskApi,
         runtime,
         branchesChanged,
