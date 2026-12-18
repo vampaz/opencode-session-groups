@@ -260,6 +260,155 @@ test("pins sessions above unread and groups, preserves flags, and versions pinne
     assert.notEqual(unpinned.rows[0].session.id, "pin-new");
 });
 
+test("shows running sessions ungrouped between pinned and unread sessions", () => {
+    const make = (overrides) =>
+        Object.assign(
+            {
+                serverId: "studio",
+                directory: "/repo/app",
+                projectId: "p-studio",
+                title: "Session",
+                updated: 0,
+                version: 1,
+                busy: false,
+                status: "idle",
+            },
+            overrides
+        );
+    const sessions = [
+        make({ id: "pin-run", title: "Pinned running", updated: 500, busy: true, status: "busy" }),
+        make({ id: "pin-idle", serverId: "cloud", directory: "/repo/cloud", projectId: "p-cloud", title: "Pinned idle", updated: 250 }),
+        make({ id: "run-new", title: "Running new", updated: 400, busy: true, status: "busy" }),
+        make({ id: "run-old", serverId: "cloud", directory: "/repo/cloud", projectId: "p-cloud", title: "Running old", updated: 350, busy: true, status: "busy" }),
+        make({ id: "unread", title: "Unread idle", updated: 300 }),
+        make({ id: "studio-idle", title: "Studio idle", updated: 100 }),
+        make({ id: "cloud-idle", serverId: "cloud", directory: "/repo/cloud", projectId: "p-cloud", title: "Cloud idle", updated: 50 }),
+    ];
+    const servers = [
+        { key: "cloud", name: "cloud", state: "ready" },
+        { key: "studio", name: "studio", state: "ready" },
+    ];
+    const pinnedSessions = {
+        "studio\npin-run": true,
+        "cloud\npin-idle": true,
+    };
+    const unreadByServer = {
+        studio: { unread: true, "pin-run": true },
+        cloud: {},
+    };
+    const baseUi = {
+        groupByProject: false,
+        latestFirst: true,
+        serverOrder: [],
+        projectOrder: [],
+        collapsedServers: {},
+        collapsedProjects: {},
+        visibleServers: {},
+        visibleProjects: {},
+        pinnedSessions,
+    };
+    const build = (overrides = {}, uiOverrides = {}, sessionOverrides = {}) =>
+        model.buildRowModel(
+            Object.assign(
+                {
+                    sessions: sessions.map((session) =>
+                        sessionOverrides[session.id] ? Object.assign({}, session, sessionOverrides[session.id]) : session
+                    ),
+                    servers,
+                    routed: { serverId: "studio", id: "run-new" },
+                    uiState: Object.assign({}, baseUi, uiOverrides),
+                    unreadByServer,
+                    projectNames: {},
+                    deletedSessions: {},
+                    deletingSessions: {},
+                    branchFor: () => "",
+                },
+                overrides
+            )
+        );
+
+    const result = build();
+    assert.deepEqual(
+        result.rows.map((row) =>
+            row.kind === "divider" ? row.key : row.kind === "session" ? row.session.id : row.key
+        ),
+        [
+            "pin-run",
+            "pin-idle",
+            "run-new",
+            "run-old",
+            "unread",
+            "session-groups-top-divider",
+            "group:s:cloud",
+            "cloud-idle",
+            "group:s:studio",
+            "studio-idle",
+        ]
+    );
+
+    const byId = {};
+    for (const row of result.rows) {
+        if (row.kind !== "session") continue;
+        assert.equal(byId[row.session.id], undefined, `${row.session.id} should appear once`);
+        byId[row.session.id] = row;
+    }
+    assert.equal(byId["pin-run"].pinned, true);
+    assert.equal(byId["pin-run"].unread, false);
+    assert.equal(byId["pin-run"].showServer, true);
+    assert.equal(byId["pin-run"].status.running, true);
+    assert.equal(byId["pin-run"].active, false);
+    assert.equal(byId["run-new"].pinned, false);
+    assert.equal(byId["run-new"].unread, false);
+    assert.equal(byId["run-new"].showServer, true);
+    assert.equal(byId["run-new"].status.running, true);
+    assert.equal(byId["run-new"].active, true);
+    assert.equal(result.rows[2], byId["run-new"]);
+    assert.equal(byId["run-old"].showServer, true);
+    assert.equal(byId["run-old"].status.running, true);
+    assert.equal(byId.unread.unread, true);
+    assert.equal(byId.unread.pinned, false);
+    assert.equal(byId.unread.showServer, true);
+    assert.deepEqual(result.groups.get("cloud").sessions.map((session) => session.id), ["cloud-idle"]);
+    assert.deepEqual(result.groups.get("studio").sessions.map((session) => session.id), ["studio-idle"]);
+
+    const projectResult = build({}, { groupByProject: true });
+    const projectTop = projectResult.rows
+        .filter((row) => row.kind === "session")
+        .slice(0, 5)
+        .map((row) => row.session.id);
+    assert.deepEqual(projectTop, ["pin-run", "pin-idle", "run-new", "run-old", "unread"]);
+    assert.deepEqual(projectResult.groups.get("p-cloud").sessions.map((session) => session.id), ["cloud-idle"]);
+    assert.deepEqual(projectResult.groups.get("p-studio").sessions.map((session) => session.id), ["studio-idle"]);
+    assert.equal(projectResult.rows.filter((row) => row.kind === "session" && row.session.id === "run-new").length, 1);
+    assert.equal(
+        projectResult.rows.filter((row) => row.kind === "session" && row.session.id === "run-old").length,
+        1
+    );
+
+    const oldestFirst = build({}, { latestFirst: false });
+    const runningOrder = oldestFirst.rows
+        .filter((row) => row.kind === "session" && row.status.running)
+        .map((row) => row.session.id);
+    assert.deepEqual(runningOrder, ["pin-run", "run-old", "run-new"]);
+
+    const idle = build(
+        { routed: null },
+        {},
+        {
+            "run-new": { busy: false, status: "idle" },
+            "run-old": { busy: false, status: "idle" },
+        }
+    );
+    assert.deepEqual(idle.groups.get("cloud").sessions.map((session) => session.id), ["run-old", "cloud-idle"]);
+    assert.deepEqual(idle.groups.get("studio").sessions.map((session) => session.id), ["run-new", "studio-idle"]);
+    const idleTop = idle.rows
+        .filter((row) => row.kind === "session" && !row.pinned)
+        .find((row) => row.session.id === "run-new");
+    assert.ok(idleTop);
+    assert.equal(idleTop.showServer, false);
+    assert.equal(idle.rows.indexOf(idleTop) > idle.rows.findIndex((row) => row.kind === "group"), true);
+});
+
 test("chooses each server group's default directory from its most recently active session with one", () => {
     const sessions = [
         { id: "old", serverId: "studio", directory: "/repo/old", title: "Old", updated: 100, version: 1, status: "idle" },

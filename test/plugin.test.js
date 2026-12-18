@@ -528,6 +528,25 @@ function frameOfRow(row) {
     return findFirst(row, (node) => node.type === "frame");
 }
 
+function rowContainerFor(tree, title) {
+    const root = sessionRowRoot(tree, title);
+    const container = findFirst(
+        root,
+        (node) =>
+            node.type === "row" &&
+            node.props &&
+            typeof node.props.key === "string" &&
+            node.props.key.endsWith(":row")
+    );
+    assert.ok(container, `session row container should exist for ${title}`);
+    return container;
+}
+
+function hoverSession(env, tree, title, entered = true) {
+    rowContainerFor(tree, title).props.onHover({ entered });
+    return env.renderSidebar();
+}
+
 function groupZoneByLabel(tree, label) {
     return rowsOf(tree).find((row) => {
         if (row.type !== "drop-zone") return false;
@@ -590,6 +609,7 @@ test("manifest and icon assets match the plugin contract", () => {
 test("groups sessions by server, sorts latest first, and excludes subagents", async () => {
     const sessions = [
         makeSession({ id: "cloud-old", serverId: "cloud", directory: "/repo/alpha", title: "Older cloud", updated: 100 }),
+        makeSession({ id: "cloud-mid", serverId: "cloud", directory: "/repo/alpha", title: "Middle cloud", updated: 150 }),
         makeSession({
             id: "cloud-new",
             serverId: "cloud",
@@ -617,22 +637,26 @@ test("groups sessions by server, sorts latest first, and excludes subagents", as
     assert.equal(findVirtualList(tree).props.h, 1057);
 
     let labels = rowLabels(tree);
-    assert.deepEqual(labels.slice(0, 3), [
-        "cloud, 2 sessions",
+    assert.deepEqual(labels.slice(0, 5), [
         "Newer cloud — alpha — running — cloud",
+        "cloud, 2 sessions",
+        "Middle cloud — alpha — cloud",
         "Older cloud — alpha — cloud",
+        "studio, 1 session",
     ]);
-    assert.ok(labels.includes("studio, 1 session"));
     assert.ok(labels.includes("Studio one — beta — studio"));
     assert.ok(!labels.some((label) => label.includes("Subagent")));
+    assert.equal(rowsOf(tree)[1].type, "divider");
 
     await flush();
     tree = env.renderSidebar();
     labels = rowLabels(tree);
-    assert.deepEqual(labels.slice(0, 3), [
-        "cloud, 2 sessions",
+    assert.deepEqual(labels.slice(0, 5), [
         "Newer cloud — alpha · master — running — cloud",
+        "cloud, 2 sessions",
+        "Middle cloud — alpha · master — cloud",
         "Older cloud — alpha · master — cloud",
+        "studio, 1 session",
     ]);
 
     const cloudNewRoot = sessionRowRoot(tree, "Newer cloud");
@@ -644,7 +668,7 @@ test("groups sessions by server, sorts latest first, and excludes subagents", as
     assert.ok(cloudNewRow.props.selected);
     assert.equal(cloudNewRow.props.fill, undefined);
     assert.equal(cloudNew.props.selected, undefined);
-    assert.equal(serverBadge(cloudNew), undefined);
+    assert.ok(serverBadge(cloudNew));
     const loader = findFirst(cloudNewRoot, (node) => node.type === "loader");
     assert.ok(loader, "running session should render a loader");
     assert.equal(findFirst(cloudNew, (node) => node.type === "loader"), undefined);
@@ -652,6 +676,134 @@ test("groups sessions by server, sorts latest first, and excludes subagents", as
 
     cloudNew.props.onPress();
     assert.deepEqual(env.opened, [{ server: "cloud", sessionId: "cloud-new", focus: true }]);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("shows running sessions ungrouped above server and project groups until idle", async () => {
+    const api = {
+        cloud: [
+            { id: "cloud-running-unread", time: { idle: 400, viewed: 100 } },
+            { id: "cloud-idle", time: { idle: 50, viewed: 100 } },
+        ],
+        studio: [
+            { id: "studio-running-read", time: { idle: 300, viewed: 400 } },
+            { id: "studio-idle", time: { idle: 20, viewed: 30 } },
+        ],
+    };
+    const sessions = [
+        makeSession({
+            id: "cloud-running-unread",
+            serverId: "cloud",
+            directory: "/repo/cloud",
+            projectId: "p-cloud",
+            title: "Cloud running unread",
+            updated: 400,
+            busy: true,
+            status: "busy",
+        }),
+        makeSession({
+            id: "studio-running-read",
+            serverId: "studio",
+            directory: "/repo/studio",
+            projectId: "p-studio",
+            title: "Studio running read",
+            updated: 300,
+            busy: true,
+            status: "busy",
+        }),
+        makeSession({
+            id: "cloud-idle",
+            serverId: "cloud",
+            directory: "/repo/cloud",
+            projectId: "p-cloud",
+            title: "Cloud idle",
+            updated: 50,
+        }),
+        makeSession({
+            id: "studio-idle",
+            serverId: "studio",
+            directory: "/repo/studio",
+            projectId: "p-studio",
+            title: "Studio idle",
+            updated: 20,
+        }),
+    ];
+    const env = loadPlugin({
+        sessions,
+        routed: { id: "studio-running-read", serverId: "studio" },
+        unreadSessions: (server) => api[server] || [],
+        projects: {
+            cloud: [{ id: "p-cloud", name: "Cloud Project", canonical: "/repo/cloud" }],
+            studio: [{ id: "p-studio", name: "Studio Project", canonical: "/repo/studio" }],
+        },
+        initialState: { groupByProject: false, latestFirst: true },
+    });
+    await env.renderLayoutProbe();
+    env.renderSidebar();
+    await flush(30);
+    let tree = env.renderSidebar();
+    let labels = rowLabels(tree);
+    assert.deepEqual(labels.slice(0, 5), [
+        "Cloud running unread — cloud · master — running — cloud",
+        "Studio running read — studio · master — running — studio",
+        "cloud, 1 session",
+        "Cloud idle — cloud · master — cloud",
+        "studio, 1 session",
+    ]);
+    assert.equal(rowsOf(tree)[2].type, "divider");
+    let runningRows = rowsOf(tree).slice(0, 2);
+    for (const row of runningRows) {
+        assert.ok(serverBadge(row));
+        assert.ok(findFirst(row, (node) => node.type === "loader"));
+        assert.equal(findFirst(row, (node) => node.type === "box" && node.props.label === "Unread"), undefined);
+    }
+    const routedRow = findFirst(
+        sessionRowRoot(tree, "Studio running read"),
+        (node) => node.type === "row" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":row")
+    );
+    assert.ok(routedRow.props.selected);
+
+    env.menuPicks.push("group-by-project");
+    await findFirst(tree, (node) => node.type === "icon-button").props.onPress();
+    await flush();
+    tree = env.renderSidebar();
+    await flush(30);
+    tree = env.renderSidebar();
+    labels = rowLabels(tree);
+    assert.deepEqual(labels, [
+        "Cloud running unread — cloud · master — running — cloud",
+        "Studio running read — studio · master — running — studio",
+        "Cloud Project, 1 session",
+        "Cloud idle — cloud · master — cloud",
+        "Studio Project, 1 session",
+        "Studio idle — studio · master — studio",
+    ]);
+    assert.equal(rowsOf(tree)[2].type, "divider");
+    runningRows = rowsOf(tree).slice(0, 2);
+    for (const row of runningRows) {
+        assert.ok(serverBadge(row));
+        assert.ok(findFirst(row, (node) => node.type === "loader"));
+    }
+    assert.ok(!labels.some((label) => label.startsWith("Cloud Project, 2")));
+    assert.ok(!labels.some((label) => label.startsWith("Studio Project, 2")));
+
+    sessions[0].busy = false;
+    sessions[0].status = "idle";
+    sessions[1].busy = false;
+    sessions[1].status = "idle";
+    tree = env.renderSidebar();
+    labels = rowLabels(tree);
+    assert.equal(labels[0], "Cloud running unread — cloud · master — cloud");
+    assert.equal(labels[1], "Cloud Project, 1 session");
+    assert.equal(labels[2], "Cloud idle — cloud · master — cloud");
+    assert.equal(labels[3], "Studio Project, 2 sessions");
+    assert.ok(labels.includes("Studio running read — studio · master — studio"));
+    assert.ok(labels.includes("Studio idle — studio · master — studio"));
+    const unreadRow = rowsOf(tree)[0];
+    assert.ok(findFirst(unreadRow, (node) => node.type === "box" && node.props.label === "Unread"));
+    assert.ok(!findFirst(rowsOf(tree)[0], (node) => node.type === "loader"));
+    assert.ok(!findFirst(sessionRowRoot(tree, "Studio running read"), (node) => node.type === "loader"));
+    assert.equal(rowsOf(tree)[1].type, "divider");
     assert.deepEqual(env.taskErrors, []);
 });
 
@@ -2265,7 +2417,7 @@ test("adds a hover new session button to each session row", async () => {
     });
     await env.renderLayoutProbe();
     await flush(20);
-    const tree = env.renderSidebar();
+    let tree = env.renderSidebar();
 
     const rows = [
         {
@@ -2279,7 +2431,13 @@ test("adds a hover new session button to each session row", async () => {
     ];
     for (let i = 0; i < rows.length; i++) {
         const expected = rows[i];
+        tree = hoverSession(env, tree, expected.title);
         const { root, row: actionsRow } = actionsRowFor(tree, expected.title);
+        assert.equal(actionsRow.props.w, 58);
+        assert.equal(actionsRow.props.h, 18);
+        assert.equal(actionsRow.props.gap, 2);
+        assert.equal(actionsRow.props.align, "center");
+        assert.equal(actionsRow.props.shrink, false);
         assert.equal(actionsRow.children.length, 3);
         assert.equal(actionsRow.children[0].type, "box");
         assert.equal(actionsRow.children[0].props.key.endsWith(":new-session"), true);
@@ -2297,7 +2455,7 @@ test("adds a hover new session button to each session row", async () => {
         assert.equal(newButton.props.focusable, true);
         assert.equal(newButton.props.hover, "surface-hover");
         assert.equal(newButton.props.press, "surface-press");
-        assert.equal(newButton.props.revealOnHover, true);
+        assert.equal(newButton.props.revealOnHover, undefined);
         assert.equal(newButton.props.label, expected.label);
         assert.equal(newButton.props.help, expected.label);
         assert.equal(newButton.children.length, 1);
@@ -2310,6 +2468,7 @@ test("adds a hover new session button to each session row", async () => {
 
         const sessionButton = findFirst(root, isSessionButton);
         assert.ok(sessionButton);
+        assert.equal(serverBadge(root), undefined);
         assert.equal(
             findFirst(
                 sessionButton,
@@ -2516,6 +2675,7 @@ test("shows a hover trash button and aborts deletion when confirmation is cancel
     await env.renderLayoutProbe();
     await flush(20);
     let tree = env.renderSidebar();
+    tree = hoverSession(env, tree, "Delete me");
     const root = sessionRowRoot(tree, "Delete me");
     const container = findFirst(
         root,
@@ -2577,7 +2737,7 @@ test("shows a hover trash button and aborts deletion when confirmation is cancel
     assert.equal(button.props.role, "button");
     assert.equal(button.props.w, 18);
     assert.equal(button.props.h, 18);
-    assert.equal(button.props.revealOnHover, true);
+    assert.equal(button.props.revealOnHover, undefined);
     assert.equal(button.props.focusable, true);
     assert.equal(button.props.label, "Delete Delete me");
     assert.equal(button.props.help, "Delete session");
@@ -2638,6 +2798,7 @@ test("deletes a session on its own server, hides it optimistically, and cleans u
     await flush(30);
     let tree = env.renderSidebar();
     assert.ok(sessionHasServerBadge(tree, "Delete me"));
+    tree = hoverSession(env, tree, "Delete me");
     const button = deleteButtonFor(tree, "Delete me");
     env.dialogPicks.push(true);
     await button.props.onPress();
@@ -2722,7 +2883,7 @@ test("keeps a session visible after failed deletions, clears in-flight state, an
     await env.renderLayoutProbe();
     env.renderSidebar();
     await flush(20);
-    let tree = env.renderSidebar();
+    let tree = hoverSession(env, env.renderSidebar(), "Fail me");
     env.dialogPicks.push(true);
     const firstAttempt = deleteButtonFor(tree, "Fail me").props.onPress();
     await flush(4);
@@ -2867,7 +3028,7 @@ test("skips unnecessary unread redraws on read views, serializes deletes, and sk
     assert.deepEqual(env.taskErrors, []);
 });
 
-test("renders running spinner in the delete slot and replaces it with delete on hover", async () => {
+test("renders running spinner in the action slot and reveals actions on hover", async () => {
     const sessions = [
         makeSession({ id: "run", serverId: "studio", title: "Running job", busy: true, status: "busy", updated: 20 }),
         makeSession({ id: "idle", serverId: "studio", title: "Idle job", updated: 10 }),
@@ -2877,42 +3038,64 @@ test("renders running spinner in the delete slot and replaces it with delete on 
     await flush(10);
     let tree = env.renderSidebar();
 
-    const runningRoot = sessionRowRoot(tree, "Running job");
-    const runningContainer = findFirst(
-        runningRoot,
-        (node) => node.type === "row" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":row")
-    );
-    let actionSlot = findFirst(
-        runningRoot,
-        (node) => node.type === "box" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":action")
-    );
-    assert.equal(actionSlot.children.length, 2);
-    assert.equal(actionSlot.children[0].type, "loader");
-    assert.equal(actionSlot.children[1].props.key.endsWith(":delete"), true);
-    assert.deepEqual(actionSlot.children[1].props.pin, { top: 0, left: 0 });
-    assert.equal(actionSlot.children[1].props.revealOnHover, true);
+    const actionsOf = (root) =>
+        findFirst(
+            root,
+            (node) =>
+                node.type === "row" &&
+                node.props &&
+                typeof node.props.key === "string" &&
+                node.props.key.endsWith(":actions")
+        );
 
-    // Hovering a running row hides the spinner so the delete button replaces it cleanly.
-    runningContainer.props.onHover({ entered: true });
-    tree = env.renderSidebar();
-    actionSlot = findFirst(
-        sessionRowRoot(tree, "Running job"),
-        (node) => node.type === "box" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":action")
+    let runningRoot = sessionRowRoot(tree, "Running job");
+    let actionsRow = actionsOf(runningRoot);
+    assert.ok(actionsRow);
+    assert.equal(actionsRow.props.w, 18);
+    assert.equal(actionsRow.props.h, 18);
+    assert.equal(actionsRow.props.shrink, false);
+    assert.equal(actionsRow.children.length, 1);
+    assert.equal(actionsRow.children[0].props.key.endsWith(":action"), true);
+    assert.equal(actionsRow.children[0].children.length, 1);
+    assert.equal(actionsRow.children[0].children[0].type, "loader");
+    assert.equal(
+        findFirst(
+            runningRoot,
+            (node) => node.props && typeof node.props.key === "string" && node.props.key.endsWith(":delete")
+        ),
+        undefined
     );
+    assert.ok(serverBadge(runningRoot));
+
+    // Hovering a running row hides the spinner so the action buttons replace it cleanly.
+    tree = hoverSession(env, tree, "Running job");
+    runningRoot = sessionRowRoot(tree, "Running job");
+    actionsRow = actionsOf(runningRoot);
+    assert.equal(actionsRow.props.w, 58);
+    assert.equal(actionsRow.children.length, 3);
+    assert.equal(actionsRow.children[0].props.key.endsWith(":new-session"), true);
+    assert.equal(actionsRow.children[1].props.key.endsWith(":pin"), true);
+    assert.equal(actionsRow.children[2].props.key.endsWith(":action"), true);
+    const actionSlot = actionsRow.children[2];
     assert.equal(actionSlot.children.length, 1);
     assert.equal(actionSlot.children[0].props.key.endsWith(":delete"), true);
-    assert.equal(findFirst(sessionRowRoot(tree, "Running job"), (node) => node.type === "loader"), undefined);
+    assert.equal(findFirst(runningRoot, (node) => node.type === "loader"), undefined);
+    assert.equal(serverBadge(runningRoot), undefined);
 
-    // Leaving restores the spinner in the exact same action slot.
-    runningContainer.props.onHover({ entered: false });
-    tree = env.renderSidebar();
-    actionSlot = findFirst(
-        sessionRowRoot(tree, "Running job"),
-        (node) => node.type === "box" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":action")
-    );
-    assert.equal(actionSlot.children.length, 2);
-    assert.equal(actionSlot.children[0].type, "loader");
-    assert.equal(actionSlot.children[1].props.key.endsWith(":delete"), true);
+    // Leaving restores the spinner and the server badge.
+    tree = hoverSession(env, tree, "Running job", false);
+    runningRoot = sessionRowRoot(tree, "Running job");
+    actionsRow = actionsOf(runningRoot);
+    assert.equal(actionsRow.props.w, 18);
+    assert.equal(actionsRow.children.length, 1);
+    assert.equal(actionsRow.children[0].props.key.endsWith(":action"), true);
+    assert.equal(actionsRow.children[0].children.length, 1);
+    assert.equal(actionsRow.children[0].children[0].type, "loader");
+    assert.ok(serverBadge(runningRoot));
+
+    // An unhovered idle row mounts no actions container at all.
+    const idleRoot = sessionRowRoot(tree, "Idle job");
+    assert.equal(actionsOf(idleRoot), undefined);
 
     // Hovering any row updates hover state so the rich tooltip rebuilds for the hovered row.
     const idleIndex = rowsOf(tree).findIndex((row) =>
@@ -2923,27 +3106,225 @@ test("renders running spinner in the delete slot and replaces it with delete on 
     );
     assert.ok(idleIndex >= 0);
     const idleVersionBefore = findVirtualList(tree).props.rowVersions[idleIndex];
-    const idleContainer = findFirst(
-        sessionRowRoot(tree, "Idle job"),
-        (node) => node.type === "row" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":row")
-    );
     const buildsBeforeIdleHover = env.memoBuilds;
-    idleContainer.props.onHover({ entered: true });
-    tree = env.renderSidebar();
+    tree = hoverSession(env, tree, "Idle job");
     assert.ok(env.memoBuilds > buildsBeforeIdleHover);
     const idleVersionHovered = findVirtualList(tree).props.rowVersions[idleIndex];
     assert.notEqual(idleVersionHovered, idleVersionBefore);
     assert.ok(findFirst(sessionRowRoot(tree, "Idle job"), (node) => node.type === "tooltip"));
 
     const buildsBeforeIdleLeave = env.memoBuilds;
-    const hoveredIdleContainer = findFirst(
-        sessionRowRoot(tree, "Idle job"),
-        (node) => node.type === "row" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":row")
-    );
-    hoveredIdleContainer.props.onHover({ entered: false });
-    tree = env.renderSidebar();
+    tree = hoverSession(env, tree, "Idle job", false);
     assert.ok(env.memoBuilds > buildsBeforeIdleLeave);
     assert.equal(findVirtualList(tree).props.rowVersions[idleIndex], idleVersionBefore);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("aligns right-side badges and actions by hover, pin, and running state", async () => {
+    const env = loadPlugin({
+        sessions: [
+            makeSession({
+                id: "inbox-idle",
+                serverId: "studio",
+                directory: "/repo/app",
+                projectId: "p-app",
+                title: "Inbox idle",
+                updated: 100,
+            }),
+            makeSession({
+                id: "proj-idle",
+                serverId: "studio",
+                directory: "/repo/app",
+                projectId: "p-app",
+                title: "Project idle",
+                updated: 90,
+            }),
+            makeSession({
+                id: "pinned-idle",
+                serverId: "studio",
+                directory: "/repo/app",
+                projectId: "p-app",
+                title: "Pinned idle",
+                updated: 80,
+            }),
+            makeSession({
+                id: "running-only",
+                serverId: "studio",
+                directory: "/repo/app",
+                projectId: "p-app",
+                title: "Running only",
+                busy: true,
+                status: "busy",
+                updated: 70,
+            }),
+            makeSession({
+                id: "pinned-running",
+                serverId: "studio",
+                directory: "/repo/app",
+                projectId: "p-app",
+                title: "Pinned running",
+                busy: true,
+                status: "busy",
+                updated: 60,
+            }),
+        ],
+        unreadSessions: {
+            studio: [{ id: "inbox-idle", time: { idle: 100, viewed: 10 } }],
+        },
+        projects: {
+            studio: [{ id: "p-app", name: "App", canonical: "/repo/app" }],
+        },
+        initialState: {
+            groupByProject: true,
+            latestFirst: true,
+            pinnedSessions: {
+                "studio\npinned-idle": true,
+                "studio\npinned-running": true,
+            },
+        },
+    });
+    await env.renderLayoutProbe();
+    env.renderSidebar();
+    await flush(30);
+    let tree = env.renderSidebar();
+
+    const actionsOf = (root) =>
+        findFirst(
+            root,
+            (node) =>
+                node.type === "row" &&
+                node.props &&
+                typeof node.props.key === "string" &&
+                node.props.key.endsWith(":actions")
+        );
+    const line1Of = (root) =>
+        findFirst(
+            root,
+            (node) =>
+                node.props &&
+                typeof node.props.key === "string" &&
+                node.props.key.endsWith(":line1")
+        );
+    const lastLine1Key = (root) => {
+        const line1 = line1Of(root);
+        assert.ok(line1);
+        return line1.children[line1.children.length - 1].props.key;
+    };
+
+    // Unhovered unpinned idle inbox row: no actions container, server tag is last in line1.
+    let root = sessionRowRoot(tree, "Inbox idle");
+    assert.equal(actionsOf(root), undefined);
+    assert.ok(serverBadge(root));
+    assert.equal(lastLine1Key(root), "session:studio:inbox-idle:server");
+    assert.deepEqual(
+        rowContainerFor(tree, "Inbox idle").children.map((node) => node.type),
+        ["col", "tooltip"]
+    );
+
+    // Unhovered unpinned idle project row also has no actions and keeps the server tag flush.
+    root = sessionRowRoot(tree, "Project idle");
+    assert.equal(actionsOf(root), undefined);
+    assert.ok(serverBadge(root));
+    assert.equal(lastLine1Key(root), "session:studio:proj-idle:server");
+
+    // Unhovered pinned row: only the pin button, with accent icon, beside the server tag.
+    root = sessionRowRoot(tree, "Pinned idle");
+    let actions = actionsOf(root);
+    assert.ok(actions);
+    assert.equal(actions.props.key, "session:studio:pinned-idle:actions");
+    assert.equal(actions.props.w, 18);
+    assert.equal(actions.props.h, 18);
+    assert.equal(actions.props.shrink, false);
+    assert.equal(actions.children.length, 1);
+    const pinnedPin = actions.children[0];
+    assert.equal(pinnedPin.props.key, "session:studio:pinned-idle:pin");
+    assert.equal(pinnedPin.props.w, 18);
+    assert.equal(pinnedPin.props.h, 18);
+    assert.equal(pinnedPin.props.label, "Unpin Pinned idle");
+    assert.equal(pinnedPin.props.help, "Unpin session");
+    assert.equal(pinnedPin.props.revealOnHover, undefined);
+    assert.equal(pinnedPin.children[0].props.name, "session-groups:pin");
+    assert.equal(pinnedPin.children[0].props.color, "accent");
+    assert.ok(serverBadge(root));
+    assert.equal(lastLine1Key(root), "session:studio:pinned-idle:server");
+
+    // Unhovered running row: only the loader slot, beside the server tag.
+    root = sessionRowRoot(tree, "Running only");
+    actions = actionsOf(root);
+    assert.ok(actions);
+    assert.equal(actions.props.w, 18);
+    assert.equal(actions.props.h, 18);
+    assert.equal(actions.props.shrink, false);
+    assert.equal(actions.children.length, 1);
+    const runningSlot = actions.children[0];
+    assert.equal(runningSlot.props.key, "session:studio:running-only:action");
+    assert.equal(runningSlot.props.w, 18);
+    assert.equal(runningSlot.props.h, 18);
+    assert.equal(runningSlot.children.length, 1);
+    assert.equal(runningSlot.children[0].type, "loader");
+    assert.ok(serverBadge(root));
+    assert.equal(lastLine1Key(root), "session:studio:running-only:server");
+
+    // Unhovered pinned and running row: pin slot followed by loader slot, width 38.
+    root = sessionRowRoot(tree, "Pinned running");
+    actions = actionsOf(root);
+    assert.ok(actions);
+    assert.equal(actions.props.w, 38);
+    assert.equal(actions.props.h, 18);
+    assert.equal(actions.props.shrink, false);
+    assert.equal(actions.children.length, 2);
+    assert.equal(actions.children[0].props.key, "session:studio:pinned-running:pin");
+    assert.equal(actions.children[0].children[0].props.color, "accent");
+    assert.equal(actions.children[1].props.key, "session:studio:pinned-running:action");
+    assert.equal(actions.children[1].children.length, 1);
+    assert.equal(actions.children[1].children[0].type, "loader");
+    assert.ok(serverBadge(root));
+    assert.equal(lastLine1Key(root), "session:studio:pinned-running:server");
+
+    // Hovered running row: full 58px actions, delete replaces loader, server tag hidden.
+    tree = hoverSession(env, tree, "Running only");
+    root = sessionRowRoot(tree, "Running only");
+    actions = actionsOf(root);
+    assert.ok(actions);
+    assert.equal(actions.props.w, 58);
+    assert.equal(actions.props.h, 18);
+    assert.equal(actions.props.gap, 2);
+    assert.equal(actions.props.align, "center");
+    assert.equal(actions.props.shrink, false);
+    assert.equal(actions.children.length, 3);
+    assert.equal(actions.children[0].props.key, "session:studio:running-only:new-session");
+    assert.equal(actions.children[0].props.revealOnHover, undefined);
+    assert.equal(actions.children[1].props.key, "session:studio:running-only:pin");
+    assert.equal(actions.children[1].props.revealOnHover, undefined);
+    assert.equal(actions.children[2].props.key, "session:studio:running-only:action");
+    assert.equal(actions.children[2].children.length, 1);
+    assert.equal(actions.children[2].children[0].props.key, "session:studio:running-only:delete");
+    assert.equal(actions.children[2].children[0].props.revealOnHover, undefined);
+    assert.equal(findFirst(root, (node) => node.type === "loader"), undefined);
+    assert.equal(serverBadge(root), undefined);
+
+    // Leaving restores the compact loader slot and the server badge.
+    tree = hoverSession(env, tree, "Running only", false);
+    root = sessionRowRoot(tree, "Running only");
+    actions = actionsOf(root);
+    assert.equal(actions.props.w, 18);
+    assert.equal(actions.children.length, 1);
+    assert.equal(actions.children[0].props.key, "session:studio:running-only:action");
+    assert.ok(serverBadge(root));
+
+    // Hovering an idle row hides its server tag; leaving restores it flush at the row edge.
+    tree = hoverSession(env, tree, "Inbox idle");
+    root = sessionRowRoot(tree, "Inbox idle");
+    actions = actionsOf(root);
+    assert.equal(actions.props.w, 58);
+    assert.equal(actions.children.length, 3);
+    assert.equal(serverBadge(root), undefined);
+
+    tree = hoverSession(env, tree, "Inbox idle", false);
+    root = sessionRowRoot(tree, "Inbox idle");
+    assert.equal(actionsOf(root), undefined);
+    assert.ok(serverBadge(root));
+    assert.equal(lastLine1Key(root), "session:studio:inbox-idle:server");
     assert.deepEqual(env.taskErrors, []);
 });
 
@@ -2996,7 +3377,10 @@ test("pins a session from the hover button, persists it above unread and groups,
     assert.ok(sessionHasServerBadge(tree, "Cloud unread"));
     assert.equal(rowLabels(tree)[0], "Cloud unread — cloud · master — cloud");
 
+    tree = hoverSession(env, tree, "Studio pin");
     const { root, row: actionsRow } = actionsRowFor(tree, "Studio pin");
+    assert.equal(actionsRow.props.w, 58);
+    assert.equal(actionsRow.props.shrink, false);
     assert.equal(actionsRow.children.length, 3);
     assert.equal(actionsRow.children[0].type, "box");
     assert.equal(actionsRow.children[0].props.key.endsWith(":new-session"), true);
@@ -3011,7 +3395,7 @@ test("pins a session from the hover button, persists it above unread and groups,
     assert.equal(pinButton.props.focusable, true);
     assert.equal(pinButton.props.hover, "surface-hover");
     assert.equal(pinButton.props.press, "surface-press");
-    assert.equal(pinButton.props.revealOnHover, true);
+    assert.equal(pinButton.props.revealOnHover, undefined);
     assert.equal(pinButton.props.label, "Pin Studio pin");
     assert.equal(pinButton.props.help, "Pin session");
     const pinIcon = findFirst(pinButton, (node) => node.type === "icon");
@@ -3041,6 +3425,8 @@ test("pins a session from the hover button, persists it above unread and groups,
         "studio, 1 session",
         "Studio grouped — studio · master — studio",
     ]);
+    assert.equal(serverBadge(sessionRowRoot(tree, "Studio pin")), undefined);
+    tree = hoverSession(env, tree, "Studio pin", false);
     assert.ok(sessionHasServerBadge(tree, "Studio pin"));
     assert.ok(
         findFirst(
@@ -3051,6 +3437,9 @@ test("pins a session from the hover button, persists it above unread and groups,
         )
     );
 
+    const { row: pinnedActions } = actionsRowFor(tree, "Studio pin");
+    assert.equal(pinnedActions.props.w, 18);
+    assert.equal(pinnedActions.children.length, 1);
     const pinnedButton = pinButtonFor(tree, "Studio pin");
     assert.equal(pinnedButton.props.revealOnHover, undefined);
     assert.equal(pinnedButton.props.label, "Unpin Studio pin");
@@ -3086,7 +3475,12 @@ test("pins a session from the hover button, persists it above unread and groups,
     assert.ok(labels.indexOf("studio, 2 sessions") < labels.indexOf("Studio pin — studio · master — studio"));
     assert.ok(!labels.some((label) => label.includes("pinned")));
     assert.ok(!sessionHasServerBadge(tree, "Studio pin"));
-    assert.equal(pinButtonFor(tree, "Studio pin").props.revealOnHover, true);
+    tree = hoverSession(env, tree, "Studio pin");
+    const unpinnedButton = pinButtonFor(tree, "Studio pin");
+    assert.equal(unpinnedButton.props.revealOnHover, undefined);
+    assert.equal(unpinnedButton.props.label, "Pin Studio pin");
+    assert.equal(unpinnedButton.props.help, "Pin session");
+    assert.equal(findFirst(unpinnedButton, (node) => node.type === "icon").props.color, "icon-weak");
     assert.deepEqual(env.taskErrors, []);
 });
 
@@ -3195,6 +3589,7 @@ test("unpins deleted sessions from the delete button and session.deleted events"
         "studio\nbtn-del": true,
         "cloud\nevt-del": true,
     });
+    tree = hoverSession(env, tree, "Pinned delete");
     env.dialogPicks.push(true);
     await deleteButtonFor(tree, "Pinned delete").props.onPress();
     assert.equal(deleteCalls, 1);
@@ -3278,20 +3673,15 @@ test("renders rich session hover tooltips with metadata and plugin-qualified ico
     assert.equal(initialRow.props.key, "session:studio:rich:row");
     assert.equal(initialRow.props.w, "full");
     assert.equal(initialRow.props.minW, 0);
-    assert.equal(initialRow.children.length, 3);
+    assert.equal(initialRow.children.length, 2);
     const initialCol = initialRow.children[0];
     assert.equal(initialCol.type, "col");
     assert.equal(initialCol.props.key, "session:studio:rich");
     assert.equal(initialCol.props.grow, 1);
     assert.equal(initialCol.props.shrink, true);
     assert.equal(initialCol.props.minW, 0);
-    const initialActions = initialRow.children[1];
-    assert.equal(initialActions.type, "row");
-    assert.equal(initialActions.props.key, "session:studio:rich:actions");
-    assert.equal(initialActions.props.w, 58);
-    assert.equal(initialActions.props.h, 18);
-    assert.equal(initialActions.props.shrink, false);
-    const initialTooltip = initialRow.children[2];
+    assert.equal(keyed(initialRoot, "session:studio:rich:actions"), undefined);
+    const initialTooltip = initialRow.children[1];
     assert.equal(initialTooltip.type, "tooltip");
     assert.equal(initialTooltip.props.key, "session:studio:rich:tip");
     assert.equal(initialTooltip.props.open, false);
@@ -3326,10 +3716,12 @@ test("renders rich session hover tooltips with metadata and plugin-qualified ico
     assert.equal(targetActions.children[0].props.w, 18);
     assert.equal(targetActions.children[0].props.h, 18);
     assert.equal(targetActions.children[0].props.shrink, undefined);
+    assert.equal(targetActions.children[0].props.revealOnHover, undefined);
     assert.equal(targetActions.children[0].children[0].props.shrink, undefined);
     assert.equal(targetActions.children[1].props.w, 18);
     assert.equal(targetActions.children[1].props.h, 18);
     assert.equal(targetActions.children[1].props.shrink, undefined);
+    assert.equal(targetActions.children[1].props.revealOnHover, undefined);
     assert.equal(targetActions.children[1].children[0].props.shrink, undefined);
     assert.equal(targetActions.children[2].props.w, 18);
     assert.equal(targetActions.children[2].props.h, 18);
@@ -3560,7 +3952,7 @@ test("omits duplicate plain-text help on inner session buttons while keeping lab
     });
     await env.renderLayoutProbe();
     await flush(10);
-    const tree = env.renderSidebar();
+    let tree = env.renderSidebar();
     const rows = sessionRows(tree);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].props.help, undefined);
@@ -3568,6 +3960,7 @@ test("omits duplicate plain-text help on inner session buttons while keeping lab
     assert.match(rows[0].props.label, /^Plain row — /);
     assert.match(rows[0].props.label, /error/);
 
+    tree = hoverSession(env, tree, "Plain row");
     const root = sessionRowRoot(tree, "Plain row");
     const pin = findFirst(
         root,

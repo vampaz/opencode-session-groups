@@ -315,6 +315,7 @@ function buildRowModel(input) {
     const groups = new Map();
     const order = [];
     const pinnedSessions = [];
+    const runningSessions = [];
     const unreadSessions = [];
     const ensureUnread = new Map();
     const missingProjects = new Map();
@@ -329,8 +330,13 @@ function buildRowModel(input) {
         const routedHere = routed && (routed.serverId || "local") === serverKey && routed.id === session.id;
         const unreadMap = unreadByServer[serverKey];
         const isUnread = Boolean(unreadMap && unreadMap[session.id] === true && !routedHere);
+        const isRunning = sessionStatusInfo(session).running;
         if (pinnedMap[sessionKey] === true) {
-            pinnedSessions.push({ session, unread: isUnread });
+            pinnedSessions.push({ session, unread: isUnread && !isRunning });
+            continue;
+        }
+        if (isRunning) {
+            runningSessions.push(session);
             continue;
         }
         if (isUnread) {
@@ -374,6 +380,7 @@ function buildRowModel(input) {
     const latestFirst = uiState.latestFirst !== false;
     const compare = compareSessions(latestFirst);
     pinnedSessions.sort((a, b) => compare(a.session, b.session));
+    runningSessions.sort(compare);
     unreadSessions.sort(compare);
     for (let i = 0; i < order.length; i++) {
         groups.get(order[i]).sessions.sort(compare);
@@ -451,10 +458,16 @@ function buildRowModel(input) {
     for (let i = 0; i < pinnedSessions.length; i++) {
         rows.push(sessionEntry(pinnedSessions[i].session, true, pinnedSessions[i].unread, true));
     }
+    for (let i = 0; i < runningSessions.length; i++) {
+        rows.push(sessionEntry(runningSessions[i], true, false, false));
+    }
     for (let i = 0; i < unreadSessions.length; i++) {
         rows.push(sessionEntry(unreadSessions[i], true, true, false));
     }
-    if ((pinnedSessions.length > 0 || unreadSessions.length > 0) && sortedOrder.length > 0) {
+    if (
+        (pinnedSessions.length > 0 || runningSessions.length > 0 || unreadSessions.length > 0) &&
+        sortedOrder.length > 0
+    ) {
         rows.push({
             kind: "divider",
             key: "session-groups-top-divider",

@@ -674,7 +674,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             })
                         );
                     }
-                    if (row.showServer) {
+                    if (row.showServer && !row.hovered) {
                         titleChildren.push(
                             ui.row(
                                 {
@@ -775,14 +775,71 @@ module.exports = plugin.defineWindow((ctx) => {
                     labelParts.push(row.serverLabel);
                     if (row.pinned) labelParts.push("pinned");
 
-                    const actionChildren = [];
-                    if (status.running && !row.hovered) {
-                        actionChildren.push(
-                            ui.loader({ key: `${row.key}:loader`, size: 12, help: "Running" })
+                    function newSessionButton() {
+                        const newSessionLabel = row.worktree
+                            ? `New session in ${row.worktree}`
+                            : `New session on ${row.serverLabel}`;
+                        return ui.box(
+                            {
+                                key: `${row.key}:new-session`,
+                                role: "button",
+                                w: 18,
+                                h: 18,
+                                center: true,
+                                radius: 4,
+                                focusable: true,
+                                hover: "surface-hover",
+                                press: "surface-press",
+                                label: newSessionLabel,
+                                help: newSessionLabel,
+                                onPress: view.Handler(() => newSessionForRow(row)),
+                            },
+                            [
+                                ui.icon(pluginIcon("plus"), {
+                                    key: `${row.key}:new-session-icon`,
+                                    size: 12,
+                                    color: "icon-weak",
+                                }),
+                            ]
                         );
                     }
-                    actionChildren.push(
-                        ui.box(
+
+                    function pinButton() {
+                        return ui.box(
+                            {
+                                key: `${row.key}:pin`,
+                                role: "button",
+                                w: 18,
+                                h: 18,
+                                center: true,
+                                radius: 4,
+                                focusable: true,
+                                hover: "surface-hover",
+                                press: "surface-press",
+                                label: row.pinned
+                                    ? `Unpin ${row.title}`
+                                    : `Pin ${row.title}`,
+                                help: row.pinned ? "Unpin session" : "Pin session",
+                                onPress: view.Handler(() =>
+                                    stateModule.togglePinSession(
+                                        state,
+                                        row.serverKey,
+                                        row.session.id
+                                    )
+                                ),
+                            },
+                            [
+                                ui.icon(pluginIcon("pin"), {
+                                    key: `${row.key}:pin-icon`,
+                                    size: 12,
+                                    color: row.pinned ? "accent" : "icon-weak",
+                                }),
+                            ]
+                        );
+                    }
+
+                    function deleteButton() {
+                        return ui.box(
                             {
                                 key: `${row.key}:delete`,
                                 role: "button",
@@ -795,7 +852,6 @@ module.exports = plugin.defineWindow((ctx) => {
                                 radius: 4,
                                 focusable: true,
                                 disabled: deleting,
-                                revealOnHover: true,
                                 hover: "surface-hover",
                                 press: "surface-press",
                                 onPress: view.Handler(() => deleteSession(row)),
@@ -807,8 +863,51 @@ module.exports = plugin.defineWindow((ctx) => {
                                     color: "icon-weak",
                                 }),
                             ]
-                        )
-                    );
+                        );
+                    }
+
+                    function loaderSlot() {
+                        return ui.box(
+                            {
+                                key: `${row.key}:action`,
+                                w: 18,
+                                h: 18,
+                                center: true,
+                            },
+                            [
+                                ui.loader({
+                                    key: `${row.key}:loader`,
+                                    size: 12,
+                                    help: "Running",
+                                }),
+                            ]
+                        );
+                    }
+
+                    const rightActions = [];
+                    let rightActionsWidth = 0;
+                    if (row.hovered) {
+                        rightActionsWidth = 58;
+                        rightActions.push(
+                            newSessionButton(),
+                            pinButton(),
+                            ui.box(
+                                {
+                                    key: `${row.key}:action`,
+                                    w: 18,
+                                    h: 18,
+                                    center: true,
+                                },
+                                [deleteButton()]
+                            )
+                        );
+                    } else {
+                        if (row.pinned) rightActions.push(pinButton());
+                        if (status.running) rightActions.push(loaderSlot());
+                        if (rightActions.length > 0) {
+                            rightActionsWidth = rightActions.length === 2 ? 38 : 18;
+                        }
+                    }
 
                     const rowContainerChildren = [
                         ui.col(
@@ -825,88 +924,22 @@ module.exports = plugin.defineWindow((ctx) => {
                             },
                             rowChildren
                         ),
-                        ui.row(
-                            {
-                                key: `${row.key}:actions`,
-                                w: 58,
-                                h: 18,
-                                gap: 2,
-                                align: "center",
-                                shrink: false,
-                            },
-                            [
-                                ui.box(
-                                    {
-                                        key: `${row.key}:new-session`,
-                                        role: "button",
-                                        w: 18,
-                                        h: 18,
-                                        center: true,
-                                        radius: 4,
-                                        focusable: true,
-                                        hover: "surface-hover",
-                                        press: "surface-press",
-                                        revealOnHover: true,
-                                        label: row.worktree
-                                            ? `New session in ${row.worktree}`
-                                            : `New session on ${row.serverLabel}`,
-                                        help: row.worktree
-                                            ? `New session in ${row.worktree}`
-                                            : `New session on ${row.serverLabel}`,
-                                        onPress: view.Handler(() => newSessionForRow(row)),
-                                    },
-                                    [
-                                        ui.icon(pluginIcon("plus"), {
-                                            key: `${row.key}:new-session-icon`,
-                                            size: 12,
-                                            color: "icon-weak",
-                                        }),
-                                    ]
-                                ),
-                                ui.box(
-                                    {
-                                        key: `${row.key}:pin`,
-                                        role: "button",
-                                        w: 18,
-                                        h: 18,
-                                        center: true,
-                                        radius: 4,
-                                        focusable: true,
-                                        hover: "surface-hover",
-                                        press: "surface-press",
-                                        revealOnHover: row.pinned ? undefined : true,
-                                        label: row.pinned
-                                            ? `Unpin ${row.title}`
-                                            : `Pin ${row.title}`,
-                                        help: row.pinned ? "Unpin session" : "Pin session",
-                                        onPress: view.Handler(() =>
-                                            stateModule.togglePinSession(
-                                                state,
-                                                row.serverKey,
-                                                row.session.id
-                                            )
-                                        ),
-                                    },
-                                    [
-                                        ui.icon(pluginIcon("pin"), {
-                                            key: `${row.key}:pin-icon`,
-                                            size: 12,
-                                            color: row.pinned ? "accent" : "icon-weak",
-                                        }),
-                                    ]
-                                ),
-                                ui.box(
-                                    {
-                                        key: `${row.key}:action`,
-                                        w: 18,
-                                        h: 18,
-                                        center: true,
-                                    },
-                                    actionChildren
-                                ),
-                            ]
-                        ),
                     ];
+                    if (rightActions.length > 0) {
+                        rowContainerChildren.push(
+                            ui.row(
+                                {
+                                    key: `${row.key}:actions`,
+                                    w: rightActionsWidth,
+                                    h: 18,
+                                    gap: 2,
+                                    align: "center",
+                                    shrink: false,
+                                },
+                                rightActions
+                            )
+                        );
+                    }
                     if (typeof ui.tooltip === "function") {
                         rowContainerChildren.push(
                             ui.tooltip(
