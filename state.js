@@ -15,6 +15,8 @@ function defaultState() {
         projectOrder: [],
         groupByProject: false,
         latestFirst: true,
+        groupSort: "name",
+        activeOnly: false,
     };
 }
 
@@ -38,6 +40,8 @@ function normalizeState(value) {
         projectOrder: Array.isArray(source.projectOrder) ? source.projectOrder.slice() : [],
         groupByProject: source.groupByProject === true,
         latestFirst: source.latestFirst !== false,
+        groupSort: source.groupSort === "activity" ? "activity" : "name",
+        activeOnly: source.activeOnly === true,
     };
 }
 
@@ -89,6 +93,28 @@ function toggleGroupByProject(store) {
 function toggleLatestFirst(store) {
     return updateState(store, (value) =>
         Object.assign({}, value, { latestFirst: !value.latestFirst })
+    );
+}
+
+function setGroupSort(store, value) {
+    const next = value === "activity" ? "activity" : "name";
+    return updateState(store, (state) => {
+        if (state.groupSort === next) return state;
+        return Object.assign({}, state, { groupSort: next });
+    });
+}
+
+function toggleGroupSort(store) {
+    return updateState(store, (value) =>
+        Object.assign({}, value, {
+            groupSort: value.groupSort === "activity" ? "name" : "activity",
+        })
+    );
+}
+
+function toggleActiveOnly(store) {
+    return updateState(store, (value) =>
+        Object.assign({}, value, { activeOnly: !value.activeOnly })
     );
 }
 
@@ -168,6 +194,31 @@ function resetVisibleLimit(store, key, projectMode) {
     });
 }
 
+function ensureGroupVisible(store, key, projectMode, minVisible) {
+    const collapsedField = projectMode ? "collapsedProjects" : "collapsedServers";
+    const visibleField = projectMode ? "visibleProjects" : "visibleServers";
+    return updateState(store, (value) => {
+        const collapsed = copyMap(value[collapsedField]);
+        const visible = copyMap(value[visibleField]);
+        let changed = false;
+        if (collapsed[key]) {
+            delete collapsed[key];
+            changed = true;
+        }
+        const current =
+            typeof visible[key] === "number" && visible[key] > 0 ? visible[key] : SESSIONS_PER_PAGE;
+        if (typeof minVisible === "number" && minVisible > current) {
+            visible[key] = minVisible;
+            changed = true;
+        }
+        if (!changed) return value;
+        return Object.assign({}, value, {
+            [collapsedField]: collapsed,
+            [visibleField]: visible,
+        });
+    });
+}
+
 function reorderGroups(store, projectMode, displayedOrder, draggedKey, targetKey, placement) {
     const field = projectMode ? "projectOrder" : "serverOrder";
     let changed = false;
@@ -197,11 +248,15 @@ module.exports = {
     unpinSession,
     toggleGroupByProject,
     toggleLatestFirst,
+    setGroupSort,
+    toggleGroupSort,
+    toggleActiveOnly,
     toggleGroup,
     collapseAllGroups,
     expandAllGroups,
     resetGroupOrder,
     showMore,
     resetVisibleLimit,
+    ensureGroupVisible,
     reorderGroups,
 };

@@ -98,6 +98,7 @@ test("builds rows with deterministic duplicate-label ordering and status descrip
     const sessions = [
         { id: "b", serverId: "studio", directory: "/repo/app", projectId: "p-b", title: "B", updated: 2, version: 1, status: "idle" },
         { id: "a", serverId: "studio", directory: "/repo/app", projectId: "p-a", title: "A", updated: 1, version: 1, status: "waiting-permission" },
+        { id: "a-idle", serverId: "studio", directory: "/repo/app", projectId: "p-a", title: "A idle", updated: 0, version: 1, status: "idle" },
     ];
     const result = model.buildRowModel({
         sessions,
@@ -127,7 +128,10 @@ test("builds rows with deterministic duplicate-label ordering and status descrip
     assert.equal(sessionRows[0].status.kind, "waiting-permission");
     assert.equal(sessionRows[0].status.fill, "status-warning");
     assert.equal(sessionRows[0].status.text, "waiting for permission");
+    assert.equal(sessionRows[0].status.needsAttention, true);
+    assert.equal(sessionRows[0].status.icon, "permission");
     assert.equal(sessionRows[1].status.kind, "idle");
+    assert.equal(sessionRows[1].status.needsAttention, false);
     assert.deepEqual(result.missingProjects, []);
 
     const deletingResult = model.buildRowModel({
@@ -211,8 +215,10 @@ test("pins sessions above unread and groups, preserves flags, and versions pinne
     assert.deepEqual(
         result.rows.map((row) => (row.kind === "divider" ? row.key : row.kind === "session" ? row.session.id : row.key)),
         [
+            "section:pinned",
             "pin-new",
             "pin-old",
+            "section:unread",
             "unread",
             "session-groups-top-divider",
             "group:s:cloud",
@@ -221,9 +227,15 @@ test("pins sessions above unread and groups, preserves flags, and versions pinne
             "studio-group",
         ]
     );
-    const pinnedNew = result.rows[0];
-    const pinnedOld = result.rows[1];
-    const unread = result.rows[2];
+    assert.equal(result.rows[0].kind, "section");
+    assert.equal(result.rows[0].label, "Pinned");
+    assert.equal(result.rows[0].count, 2);
+    assert.equal(result.rows[3].kind, "section");
+    assert.equal(result.rows[3].label, "Unread");
+    assert.equal(result.rows[3].count, 1);
+    const pinnedNew = result.rows[1];
+    const pinnedOld = result.rows[2];
+    const unread = result.rows[4];
     assert.equal(pinnedNew.pinned, true);
     assert.equal(pinnedNew.unread, false);
     assert.equal(pinnedNew.showServer, true);
@@ -241,15 +253,15 @@ test("pins sessions above unread and groups, preserves flags, and versions pinne
     const routedRow = routed.rows.find((row) => row.kind === "session" && row.session.id === "pin-new");
     assert.equal(routedRow.pinned, true);
     assert.equal(routedRow.active, true);
-    assert.equal(routed.rows[0], routedRow);
+    assert.equal(routed.rows[1], routedRow);
     assert.equal(routed.rows.filter((row) => row.kind === "session" && row.session.id === "pin-new").length, 1);
     assert.deepEqual(routed.groups.get("studio").sessions.map((session) => session.id), ["studio-group"]);
 
     const oldestFirst = build({
         uiState: Object.assign({}, baseUi, { latestFirst: false }),
     });
-    assert.equal(oldestFirst.rows[0].session.id, "pin-old");
-    assert.equal(oldestFirst.rows[1].session.id, "pin-new");
+    assert.equal(oldestFirst.rows[1].session.id, "pin-old");
+    assert.equal(oldestFirst.rows[2].session.id, "pin-new");
 
     const unpinned = build({
         uiState: Object.assign({}, baseUi, { pinnedSessions: {} }),
@@ -333,10 +345,13 @@ test("shows running sessions ungrouped between pinned and unread sessions", () =
             row.kind === "divider" ? row.key : row.kind === "session" ? row.session.id : row.key
         ),
         [
+            "section:pinned",
             "pin-run",
             "pin-idle",
+            "section:running",
             "run-new",
             "run-old",
+            "section:unread",
             "unread",
             "session-groups-top-divider",
             "group:s:cloud",
@@ -362,7 +377,7 @@ test("shows running sessions ungrouped between pinned and unread sessions", () =
     assert.equal(byId["run-new"].showServer, true);
     assert.equal(byId["run-new"].status.running, true);
     assert.equal(byId["run-new"].active, true);
-    assert.equal(result.rows[2], byId["run-new"]);
+    assert.equal(result.rows[4], byId["run-new"]);
     assert.equal(byId["run-old"].showServer, true);
     assert.equal(byId["run-old"].status.running, true);
     assert.equal(byId.unread.unread, true);
@@ -464,8 +479,15 @@ test("chooses each server group's default directory from its most recently activ
     );
     const projectGroups = projectResult.rows.filter((row) => row.kind === "group");
     assert.ok(projectGroups.length > 0);
+    const newProject = projectGroups.find((row) => row.label === "new");
+    assert.ok(newProject);
+    assert.equal(newProject.defaultDirectory, "/repo/new");
+    assert.equal(newProject.defaultServerKey, "studio");
+    assert.deepEqual(newProject.serverTargets, [
+        { serverKey: "studio", serverLabel: "studio", serverState: "ready", directory: "/repo/new" },
+    ]);
     for (const row of projectGroups) {
-        assert.equal(row.defaultDirectory, "");
+        if (row.label === "No project") assert.equal(row.defaultDirectory, "");
     }
 
     const changedSessions = sessions.map((session) =>
@@ -595,4 +617,471 @@ test("adds projectLabel and activity to session rows and versions projectLabel c
     );
     assert.equal(renamedRow.projectLabel, "Renamed App");
     assert.notEqual(renamedRow.version, byId.resolved.version);
+});
+
+test("promotes blocking statuses to the attention bucket and keeps them promoted while routed", () => {
+    const sessions = [
+        { id: "perm", serverId: "studio", title: "Perm", updated: 400, status: "waiting-permission" },
+        { id: "question", serverId: "studio", title: "Question", updated: 300, status: "waiting-question" },
+        { id: "err", serverId: "studio", title: "Error", updated: 200, status: "error" },
+        { id: "run", serverId: "studio", title: "Run", updated: 100, busy: true, status: "busy" },
+        { id: "idle", serverId: "studio", title: "Idle", updated: 50, status: "idle" },
+    ];
+    const base = {
+        sessions,
+        servers: [{ key: "studio", name: "studio", state: "ready" }],
+        routed: null,
+        uiState: { groupByProject: false, latestFirst: true },
+        unreadByServer: {},
+        branchFor: () => "",
+    };
+    const result = model.buildRowModel(base);
+    assert.deepEqual(
+        result.rows.map((row) => (row.kind === "session" ? row.session.id : row.kind === "section" ? row.label : row.kind)),
+        ["Needs input", "perm", "question", "Running", "run", "divider", "group", "err", "idle"]
+    );
+    const perm = result.rows.find((row) => row.kind === "session" && row.session.id === "perm");
+    assert.equal(perm.status.needsAttention, true);
+    assert.equal(perm.status.icon, "permission");
+    assert.equal(perm.status.fill, "status-warning");
+    assert.equal(perm.status.text, "waiting for permission");
+    assert.equal(perm.status.isError, false);
+    assert.equal(perm.showServer, true);
+    const question = result.rows.find((row) => row.kind === "session" && row.session.id === "question");
+    assert.equal(question.status.needsAttention, true);
+    assert.equal(question.status.icon, "question");
+    assert.equal(question.status.fill, "status-info");
+    assert.equal(question.status.text, "waiting for question");
+    const err = result.rows.find((row) => row.kind === "session" && row.session.id === "err");
+    assert.equal(err.status.isError, true);
+    assert.equal(err.status.needsAttention, false);
+    assert.equal(err.status.icon, "error");
+    assert.equal(err.status.fill, "status-danger");
+    assert.equal(err.status.text, "error");
+    assert.equal(result.groups.get("studio").sessions.map((session) => session.id).join(","), "err,idle");
+    const studioGroup = result.rows.find((row) => row.kind === "group");
+    assert.equal(studioGroup.count, 2);
+    assert.equal(studioGroup.liftedCount, 3);
+    assert.equal(studioGroup.totalCount, 5);
+    assert.equal(studioGroup.hasError, true);
+    assert.equal(studioGroup.hasAttention, false);
+    assert.equal(studioGroup.attentionKind, "");
+
+    const routed = model.buildRowModel(
+        Object.assign({}, base, { routed: { serverId: "studio", id: "perm" } })
+    );
+    const routedPerm = routed.rows.find(
+        (row) => row.kind === "session" && row.session.id === "perm"
+    );
+    assert.equal(routedPerm.active, true);
+    assert.equal(routedPerm.status.needsAttention, true);
+    assert.ok(routed.rows.indexOf(routedPerm) < routed.rows.findIndex((row) => row.kind === "group"));
+    assert.equal(
+        routed.rows.filter((row) => row.kind === "session" && row.session.id === "perm").length,
+        1
+    );
+
+    const onlyRunning = model.buildRowModel({
+        sessions: [{ id: "run", serverId: "studio", title: "Run", updated: 10, busy: true, status: "busy" }],
+        servers: [{ key: "studio", name: "studio", state: "ready" }],
+        routed: null,
+        uiState: { groupByProject: false, latestFirst: true },
+        unreadByServer: {},
+        branchFor: () => "",
+    });
+    assert.ok(!onlyRunning.rows.some((row) => row.kind === "section"));
+    assert.equal(onlyRunning.rows[0].kind, "session");
+});
+
+test("anchors a clicked unread session in the unread bucket while routed", () => {
+    const sessions = [
+        { id: "u1", serverId: "studio", title: "Unread", updated: 300 },
+        { id: "idle", serverId: "studio", title: "Idle", updated: 100 },
+    ];
+    const base = {
+        sessions,
+        servers: [{ key: "studio", name: "studio", state: "ready" }],
+        routed: { serverId: "studio", id: "u1" },
+        uiState: { groupByProject: false, latestFirst: true },
+        unreadByServer: { studio: { u1: true } },
+        branchFor: () => "",
+    };
+    const unanchored = model.buildRowModel(base);
+    assert.equal(unanchored.rows[0].kind, "group");
+    assert.ok(
+        unanchored.rows.some(
+            (row) => row.kind === "session" && row.session.id === "u1" && row.active && !row.unread
+        )
+    );
+
+    const anchored = model.buildRowModel(
+        Object.assign({}, base, { anchoredUnreadKey: "studio\nu1" })
+    );
+    assert.equal(anchored.rows[0].kind, "session");
+    assert.equal(anchored.rows[0].session.id, "u1");
+    assert.equal(anchored.rows[0].unread, false);
+    assert.equal(anchored.rows[0].active, true);
+    assert.equal(anchored.rows[0].showServer, true);
+    assert.equal(anchored.rows[1].kind, "divider");
+    const anchoredGroup = anchored.rows.find((row) => row.kind === "group");
+    assert.equal(anchoredGroup.count, 1);
+    assert.equal(anchoredGroup.liftedCount, 1);
+    assert.equal(anchoredGroup.hasActive, false);
+
+    const byRowKey = model.buildRowModel(
+        Object.assign({}, base, { anchoredUnreadKey: "session:studio:u1" })
+    );
+    assert.equal(byRowKey.rows[0].session.id, "u1");
+    assert.equal(byRowKey.rows[0].active, true);
+});
+
+test("filters sessions to active, unread, attention, pinned, and error with activeOnly", () => {
+    const sessions = [
+        { id: "pin", serverId: "studio", title: "Pinned", updated: 100 },
+        { id: "perm", serverId: "studio", title: "Perm", updated: 90, status: "waiting-permission" },
+        { id: "run", serverId: "studio", title: "Run", updated: 80, busy: true, status: "busy" },
+        { id: "unread", serverId: "studio", title: "Unread", updated: 70 },
+        { id: "err", serverId: "studio", title: "Error", updated: 60, status: "error" },
+        { id: "routed", serverId: "studio", title: "Routed", updated: 50 },
+        { id: "idle", serverId: "studio", title: "Idle", updated: 40 },
+        { id: "cloud-idle", serverId: "cloud", title: "Cloud idle", updated: 30 },
+    ];
+    const result = model.buildRowModel({
+        sessions,
+        servers: [
+            { key: "cloud", name: "cloud", state: "ready" },
+            { key: "studio", name: "studio", state: "ready" },
+        ],
+        routed: { serverId: "studio", id: "routed" },
+        uiState: {
+            groupByProject: false,
+            latestFirst: true,
+            activeOnly: true,
+            pinnedSessions: { "studio\npin": true },
+        },
+        unreadByServer: { studio: { unread: true } },
+        branchFor: () => "",
+    });
+    const sessionIds = result.rows
+        .filter((row) => row.kind === "session")
+        .map((row) => row.session.id);
+    assert.deepEqual(sessionIds, [
+        "pin",
+        "perm",
+        "run",
+        "unread",
+        "err",
+        "routed",
+    ]);
+    assert.ok(!sessionIds.includes("idle"));
+    assert.ok(!sessionIds.includes("cloud-idle"));
+    const groups = result.rows.filter((row) => row.kind === "group");
+    assert.deepEqual(groups.map((row) => row.groupKey), ["studio"]);
+    assert.equal(groups[0].count, 2);
+    assert.equal(groups[0].liftedCount, 4);
+    assert.equal(groups[0].hasActive, true);
+    assert.equal(groups[0].activeHidden, false);
+    assert.equal(groups[0].hasError, true);
+});
+
+test("sorts groups by latest activity with manual order taking precedence", () => {
+    const sessions = [
+        { id: "cloud-one", serverId: "cloud", title: "Cloud", updated: 50 },
+        { id: "studio-one", serverId: "studio", title: "Studio", updated: 100 },
+        { id: "work-one", serverId: "work1", title: "Work", updated: 75 },
+    ];
+    const servers = [
+        { key: "cloud", name: "cloud", state: "ready" },
+        { key: "studio", name: "studio", state: "ready" },
+        { key: "work1", name: "work1", state: "ready" },
+    ];
+    const build = (uiState) =>
+        model.buildRowModel({
+            sessions,
+            servers,
+            routed: null,
+            uiState,
+            unreadByServer: {},
+            branchFor: () => "",
+        });
+    const base = { groupByProject: false, latestFirst: true };
+    const byName = build(Object.assign({}, base, { groupSort: "name" }));
+    assert.deepEqual(byName.order, ["cloud", "studio", "work1"]);
+    assert.equal(byName.rows.find((row) => row.kind === "group" && row.groupKey === "studio").latestActivity, 100);
+    assert.equal(byName.rows.find((row) => row.kind === "group" && row.groupKey === "cloud").firstGroup, true);
+    assert.equal(byName.rows.find((row) => row.kind === "group" && row.groupKey === "studio").firstGroup, false);
+
+    const byActivity = build(Object.assign({}, base, { groupSort: "activity" }));
+    assert.deepEqual(byActivity.order, ["studio", "work1", "cloud"]);
+
+    const manual = build(
+        Object.assign({}, base, { groupSort: "activity", serverOrder: ["cloud"] })
+    );
+    assert.deepEqual(manual.order, ["cloud", "studio", "work1"]);
+});
+
+test("exposes activeHidden, collapsed metadata, server states, and empty listed servers", () => {
+    const sessions = [
+        { id: "routed", serverId: "studio", title: "Routed", updated: 30 },
+        { id: "other", serverId: "studio", title: "Other", updated: 40 },
+    ];
+    const servers = [
+        { key: "cloud", name: "cloud", state: "ready" },
+        { key: "studio", name: "studio", state: "ready" },
+        { key: "work1", name: "work1", state: "stopped" },
+        { key: "auth-srv", name: "Auth", state: "auth" },
+    ];
+    const base = {
+        sessions,
+        servers,
+        routed: { serverId: "studio", id: "routed" },
+        unreadByServer: {},
+        branchFor: () => "",
+    };
+    const result = model.buildRowModel(
+        Object.assign({}, base, {
+            uiState: {
+                groupByProject: false,
+                latestFirst: true,
+                visibleServers: { studio: 1 },
+            },
+        })
+    );
+    const groupRows = result.rows.filter((row) => row.kind === "group");
+    assert.deepEqual(
+        groupRows.map((row) => row.groupKey),
+        ["auth-srv", "cloud", "studio", "work1"]
+    );
+    const cloud = groupRows.find((row) => row.groupKey === "cloud");
+    assert.equal(cloud.count, 0);
+    assert.equal(cloud.liftedCount, 0);
+    assert.equal(cloud.totalCount, 0);
+    assert.equal(cloud.serverState, "ready");
+    assert.equal(cloud.defaultServerKey, "cloud");
+    assert.equal(cloud.firstGroup, false);
+    const studio = groupRows.find((row) => row.groupKey === "studio");
+    assert.equal(studio.count, 2);
+    assert.equal(studio.hasActive, true);
+    assert.equal(studio.activeHidden, true);
+    assert.equal(studio.serverState, "ready");
+    assert.equal(studio.firstGroup, false);
+    const work = groupRows.find((row) => row.groupKey === "work1");
+    assert.equal(work.serverState, "stopped");
+    const auth = groupRows.find((row) => row.groupKey === "auth-srv");
+    assert.equal(auth.serverState, "auth");
+    assert.equal(auth.firstGroup, true);
+
+    const collapsed = model.buildRowModel(
+        Object.assign({}, base, {
+            uiState: {
+                groupByProject: false,
+                latestFirst: true,
+                collapsedServers: { studio: true },
+            },
+        })
+    );
+    const collapsedStudio = collapsed.rows.find(
+        (row) => row.kind === "group" && row.groupKey === "studio"
+    );
+    assert.equal(collapsedStudio.collapsed, true);
+    assert.equal(collapsedStudio.hasActive, true);
+    assert.equal(collapsedStudio.activeHidden, true);
+    assert.ok(
+        !collapsed.rows.some((row) => row.kind === "session" && row.session.id === "routed")
+    );
+
+    const empty = model.buildRowModel({
+        sessions: [],
+        servers,
+        routed: null,
+        uiState: { groupByProject: false, latestFirst: true },
+        unreadByServer: {},
+        branchFor: () => "",
+    });
+    assert.deepEqual(empty.rows, []);
+
+    const onlyDeleted = model.buildRowModel({
+        sessions: [sessions[0]],
+        servers,
+        routed: null,
+        uiState: { groupByProject: false, latestFirst: true },
+        unreadByServer: {},
+        deletedSessions: { "studio\nrouted": true },
+        branchFor: () => "",
+    });
+    assert.deepEqual(onlyDeleted.rows, []);
+
+    const activeOnly = model.buildRowModel(
+        Object.assign({}, base, {
+            uiState: { groupByProject: false, latestFirst: true, activeOnly: true, visibleServers: { studio: 1 } },
+        })
+    );
+    assert.ok(activeOnly.rows.every((row) => row.kind !== "group" || row.groupKey === "studio"));
+    assert.ok(!activeOnly.rows.some((row) => row.kind === "group" && row.count === 0));
+});
+
+test("computes project group server targets, hides redundant worktrees, and ages rows", () => {
+    const NOW = 1_000_000_000_000;
+    const sessions = [
+        {
+            id: "studio-s",
+            serverId: "studio",
+            directory: "/repo/app",
+            projectId: "p1",
+            title: "Studio",
+            updated: NOW - 5 * 60_000,
+        },
+        {
+            id: "cloud-c",
+            serverId: "cloud",
+            directory: "/repo/app-cloud",
+            projectId: "p1",
+            title: "Cloud",
+            updated: NOW,
+        },
+    ];
+    const servers = [
+        { key: "cloud", name: "cloud", state: "ready" },
+        { key: "studio", name: "studio", state: "ready" },
+    ];
+    const base = {
+        sessions,
+        servers,
+        routed: null,
+        uiState: { groupByProject: true, latestFirst: true },
+        unreadByServer: {},
+        projectNames: { "studio\np1": "app", "cloud\np1": "app" },
+        nowMs: NOW,
+        branchFor: () => "",
+    };
+    const result = model.buildRowModel(base);
+    const groups = result.rows.filter((row) => row.kind === "group");
+    assert.equal(groups.length, 1);
+    const group = groups[0];
+    assert.equal(group.label, "app");
+    assert.equal(group.defaultServerKey, "cloud");
+    assert.equal(group.defaultDirectory, "/repo/app-cloud");
+    assert.equal(group.latestActivity, NOW);
+    assert.deepEqual(group.serverTargets, [
+        { serverKey: "cloud", serverLabel: "cloud", serverState: "ready", directory: "/repo/app-cloud" },
+        { serverKey: "studio", serverLabel: "studio", serverState: "ready", directory: "/repo/app" },
+    ]);
+    const studio = result.rows.find(
+        (row) => row.kind === "session" && row.session.id === "studio-s"
+    );
+    const cloud = result.rows.find(
+        (row) => row.kind === "session" && row.session.id === "cloud-c"
+    );
+    assert.equal(studio.grouped, true);
+    assert.equal(studio.inProjectGroup, true);
+    assert.equal(studio.groupLabel, "app");
+    assert.equal(studio.hideWorktree, true);
+    assert.equal(studio.age, "5m");
+    assert.equal(cloud.inProjectGroup, true);
+    assert.equal(cloud.groupLabel, "app");
+    assert.equal(cloud.hideWorktree, false);
+    assert.equal(cloud.age, "now");
+
+    const later = model.buildRowModel(
+        Object.assign({}, base, { nowMs: NOW + 60_000 })
+    );
+    const studioLater = later.rows.find(
+        (row) => row.kind === "session" && row.session.id === "studio-s"
+    );
+    assert.equal(studioLater.age, "6m");
+    assert.notEqual(studioLater.version, studio.version);
+
+    const serverMode = model.buildRowModel(
+        Object.assign({}, base, { uiState: { groupByProject: false, latestFirst: true } })
+    );
+    const serverRow = serverMode.rows.find(
+        (row) => row.kind === "session" && row.session.id === "studio-s"
+    );
+    assert.equal(serverRow.inProjectGroup, false);
+    assert.equal(serverRow.hideWorktree, false);
+    assert.equal(serverRow.groupLabel, "");
+});
+
+test("computes pagination nextStep, canShowFewer, and emits a fewer row when all sessions are visible", () => {
+    const makeSessions = (count) =>
+        Array.from({ length: count }, (_, index) => ({
+            id: `s-${index}`,
+            serverId: "studio",
+            title: `Session ${index}`,
+            updated: index,
+        }));
+    const servers = [{ key: "studio", name: "studio", state: "ready" }];
+    const build = (sessions, uiState) =>
+        model.buildRowModel({
+            sessions,
+            servers,
+            routed: null,
+            uiState: Object.assign(
+                { groupByProject: false, latestFirst: true },
+                uiState
+            ),
+            unreadByServer: {},
+            branchFor: () => "",
+        });
+
+    const eight = build(makeSessions(8), {});
+    let more = eight.rows.find((row) => row.kind === "more");
+    assert.equal(more.remaining, 2);
+    assert.equal(more.nextStep, 2);
+    assert.equal(more.canShowFewer, false);
+    assert.ok(!eight.rows.some((row) => row.kind === "fewer"));
+
+    const expanded = build(makeSessions(8), { visibleServers: { studio: 12 } });
+    assert.ok(!expanded.rows.some((row) => row.kind === "more"));
+    const fewer = expanded.rows.find((row) => row.kind === "fewer");
+    assert.ok(fewer);
+    assert.equal(fewer.key, "fewer:s:studio");
+    assert.equal(fewer.groupKey, "studio");
+    assert.equal(fewer.groupByProject, false);
+
+    const many = build(makeSessions(20), { visibleServers: { studio: 12 } });
+    more = many.rows.find((row) => row.kind === "more");
+    assert.equal(more.remaining, 8);
+    assert.equal(more.nextStep, 6);
+    assert.equal(more.canShowFewer, true);
+});
+
+test("skips archived sessions and versions archiving state", () => {
+    const sessions = [
+        { id: "keep", serverId: "studio", title: "Keep", updated: 10 },
+        { id: "arch", serverId: "studio", title: "Archived", updated: 20 },
+        { id: "busy", serverId: "studio", title: "Busy", updated: 30 },
+    ];
+    const result = model.buildRowModel({
+        sessions,
+        servers: [{ key: "studio", name: "studio", state: "ready" }],
+        routed: null,
+        uiState: { groupByProject: false, latestFirst: true },
+        unreadByServer: {},
+        archivedSessions: { "studio\narch": true },
+        archivingSessions: { "studio\nbusy": true },
+        branchFor: () => "",
+    });
+    const ids = result.rows
+        .filter((row) => row.kind === "session")
+        .map((row) => row.session.id);
+    assert.deepEqual(ids, ["busy", "keep"]);
+    const busy = result.rows.find(
+        (row) => row.kind === "session" && row.session.id === "busy"
+    );
+    assert.equal(busy.archiving, true);
+    assert.equal(busy.deleting, false);
+    const plain = model.buildRowModel({
+        sessions,
+        servers: [{ key: "studio", name: "studio", state: "ready" }],
+        routed: null,
+        uiState: { groupByProject: false, latestFirst: true },
+        unreadByServer: {},
+        branchFor: () => "",
+    });
+    const plainBusy = plain.rows.find(
+        (row) => row.kind === "session" && row.session.id === "busy"
+    );
+    assert.equal(plainBusy.archiving, false);
+    assert.notEqual(busy.version, plainBusy.version);
 });
