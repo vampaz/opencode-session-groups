@@ -2,6 +2,8 @@
 
 An OpenCode Desktop sidebar plugin that replaces the built-in session list with a grouped view.
 
+![Sessions grouped by server in OpenCode Desktop](docs/screenshots/sessions-by-server.png)
+
 ## Features
 
 - Groups sessions by server, or by project via the header menu. Project names resolve from `/api/project` with directory fallbacks; global and missing project ids stay scoped by server and directory.
@@ -107,5 +109,6 @@ model.js           Pure formatting, option parsing, grouping, sorting, reorderin
 state.js           Store normalization and immutable state updates
 loaders.js         Branch queue, project resolver, unread tracker, lifecycle and hot-state wiring
 icons/             Plugin SVG icons (branch, chevrons, folder, vertical menu, pin, plus, server, sessions header, trash, worktree)
+docs/screenshots/  Synthetic fixture screenshots for documentation
 test/              Node test suite (pure model unit tests and mocked plugin integration tests)
 ```
